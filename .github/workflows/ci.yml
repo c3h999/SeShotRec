@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore
+        run: dotnet restore SeShotRec.sln
+
+      - name: Build (Release)
+        run: dotnet build SeShotRec.sln --configuration Release --no-restore
+
+      - name: Run Unit Tests
+        run: dotnet test SeShotRec.sln --configuration Release --no-build --filter "Category!=Integration"

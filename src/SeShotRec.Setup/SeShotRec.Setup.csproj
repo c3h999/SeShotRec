@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>..\SeShotRec\app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\SeShotRec\Assets\SeShotRec.ico</ApplicationIcon>
+
+    <AssemblyName>SeShotRec.Setup</AssemblyName>
+    <RootNamespace>SeShotRec.Setup</RootNamespace>
+    <Product>SeShotRec Setup</Product>
+    <Title>SeShotRec — Установщик</Title>
+    <Description>Graphical installer for SeShotRec screenshot and screen recording utility.</Description>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <!-- Reuse shared Graphite design system and Lucide icon renderer without duplication -->
+  <ItemGroup>
+    <Page Include="..\SeShotRec\UI\Styles\AppStyles.xaml" Link="UI\Styles\AppStyles.xaml" />
+    <Compile Include="..\SeShotRec\UI\Controls\LucideIcon.cs" Link="UI\Controls\LucideIcon.cs" />
+    <Compile Include="..\SeShotRec\UI\Controls\LucideIconData.cs" Link="UI\Controls\LucideIconData.cs" />
+    <Resource Include="..\SeShotRec\Assets\SeShotRec-logo.png" Link="Assets\SeShotRec-logo.png" />
+  </ItemGroup>
+
+  <!-- Optional release package embedded when building standalone installer -->
+  <ItemGroup Condition="Exists('Payload\SeShotRec-app.zip')">
+    <EmbeddedResource Include="Payload\SeShotRec-app.zip" LogicalName="SeShotRec.Setup.Payload.SeShotRec-app.zip" />
+  </ItemGroup>
+
+</Project>

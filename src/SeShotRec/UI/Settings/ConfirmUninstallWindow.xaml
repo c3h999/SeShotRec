@@ -1,0 +1,107 @@
+<Window x:Class="SeShotRec.UI.Settings.ConfirmUninstallWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:SeShotRec.UI.Controls"
+        Title="Удаление SeShotRec"
+        Icon="pack://application:,,,/Assets/SeShotRec-logo.png"
+        Width="440"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Background="{StaticResource CanvasBgBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="{StaticResource UiFontFamily}"
+        FontSize="13"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="22,20,22,18">
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0"
+                        Width="40" Height="40"
+                        CornerRadius="11"
+                        Background="{StaticResource RecordSubtleBgBrush}"
+                        BorderBrush="#44D94E5D"
+                        BorderThickness="1"
+                        Margin="0,0,14,0"
+                        VerticalAlignment="Center">
+                    <controls:LucideIcon Kind="trash-2" Size="18" Foreground="#FFEA7A86"/>
+                </Border>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="Удалить SeShotRec?"
+                               FontFamily="{StaticResource DisplayFontFamily}"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}"/>
+                    <TextBlock Text="Программа, ярлыки и автозапуск будут удалены"
+                               FontSize="12"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               Margin="0,2,0,0"/>
+                </StackPanel>
+            </Grid>
+
+            <TextBlock Text="Все ваши сохранённые скриншоты и записанные видео останутся в своих папках и не будут затронуты."
+                       Foreground="{StaticResource TextSecondaryBrush}"
+                       TextWrapping="Wrap"
+                       LineHeight="19"
+                       Margin="0,0,0,16"/>
+
+            <Border Background="{StaticResource CardBgBrush}"
+                    BorderBrush="{StaticResource HairlineBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="14,11">
+                <CheckBox x:Name="DeleteSettingsCheck"
+                          Style="{StaticResource ModernSwitchStyle}"
+                          IsChecked="True">
+                    <StackPanel>
+                        <TextBlock Text="Удалить также файл настроек"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontWeight="Medium"/>
+                        <TextBlock Text="Очистит папку %AppData%\SeShotRec"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   Margin="0,2,0,0"/>
+                    </StackPanel>
+                </CheckBox>
+            </Border>
+        </StackPanel>
+
+        <!-- Footer -->
+        <Border Grid.Row="1"
+                Background="{StaticResource CardBgBrush}"
+                BorderBrush="{StaticResource HairlineBorderBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="22,14">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Отмена"
+                        Style="{StaticResource DarkButtonStyle}"
+                        Width="104" Height="34" Padding="0"
+                        Margin="0,0,10,0"
+                        Click="Cancel_Click"/>
+                <Button Style="{StaticResource RecordActionButtonStyle}"
+                        Height="34" Padding="16,0" Margin="0"
+                        Click="Confirm_Click">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <controls:LucideIcon Kind="trash-2" Size="14" Foreground="White" Margin="0,0,7,0"/>
+                        <TextBlock Text="Удалить" VerticalAlignment="Center" Padding="0,0,0,1"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
