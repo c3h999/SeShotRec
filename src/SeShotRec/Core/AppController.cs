@@ -435,6 +435,17 @@ public sealed class AppController : IDisposable
                 _ffmpegManager.InvalidateEncoderCache();
             }
             RegisterIdleHotkeys(showWarningIfPrintScreenTaken: false);
+
+            if (win.SavedSettings.RunAsAdministrator && !ElevationHelper.IsRunningAsAdministrator())
+            {
+                if (ElevationHelper.TryRestartAsAdministrator())
+                {
+                    Dispose();
+                    Application.Current.Shutdown();
+                    return;
+                }
+            }
+
             ShowToast("Настройки сохранены", "Изменения применены");
         }
     }

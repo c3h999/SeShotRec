@@ -30,6 +30,7 @@ public sealed class AppSettings
     public string StopRecordingHotkey { get; set; } = "Ctrl+Shift+S";
 
     public bool AutostartWithWindows { get; set; } = false;
+    public bool RunAsAdministrator { get; set; } = false;
     public bool ShowNotifications { get; set; } = true;
     public string FfmpegPath { get; set; } = string.Empty;
 
@@ -52,6 +53,7 @@ public sealed class AppSettings
         PauseRecordingHotkey = PauseRecordingHotkey,
         StopRecordingHotkey = StopRecordingHotkey,
         AutostartWithWindows = AutostartWithWindows,
+        RunAsAdministrator = RunAsAdministrator,
         ShowNotifications = ShowNotifications,
         FfmpegPath = FfmpegPath
     };

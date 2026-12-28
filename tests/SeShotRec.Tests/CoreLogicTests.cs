@@ -142,6 +142,7 @@ public sealed class CoreLogicTests
             updated.VideoFps = -5; // invalid -> should normalize to 30
             updated.ImageFormat = "bmp"; // unsupported -> should normalize to png
             updated.ShowNotifications = false;
+            updated.RunAsAdministrator = true;
             svc.Save(updated);
 
             svc.UpdateAudioPreferences(recordSystemAudio: true, recordMicrophone: false);
@@ -150,6 +151,7 @@ public sealed class CoreLogicTests
             Assert.Equal(30, reloaded.Current.VideoFps);
             Assert.Equal("png", reloaded.Current.ImageFormat);
             Assert.False(reloaded.Current.ShowNotifications);
+            Assert.True(reloaded.Current.RunAsAdministrator);
             Assert.True(reloaded.Current.RecordSystemAudio);
             Assert.False(reloaded.Current.RecordMicrophone);
             Assert.Equal(Path.Combine(tempDir, "Shots"), reloaded.Current.ScreenshotsFolder);

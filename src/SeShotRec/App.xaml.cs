@@ -2,12 +2,14 @@ using System.Diagnostics;
 using System.Windows;
 using SeShotRec.Core;
 using SeShotRec.Core.Services;
+using SeShotRec.Platform;
 using SeShotRec.UI.Settings;
 
 namespace SeShotRec;
 
 public partial class App : Application
 {
+    private const string SingleInstanceMutexName = "Local\\SeShotRec_SingleInstance_V1";
     private Mutex? _singleInstanceMutex;
     private AppController? _controller;
 
@@ -22,8 +24,20 @@ public partial class App : Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(initiallyOwned: true, "Local\\SeShotRec_SingleInstance_V1", out bool createdNew);
-        if (!createdNew)
+        bool isElevatedRestart = e.Args.Any(a => string.Equals(a, ElevationHelper.ElevatedRestartArg, StringComparison.OrdinalIgnoreCase));
+
+        // If user enabled "Run as Administrator", trigger standard UAC elevation before acquiring tray/hotkeys
+        if (!isElevatedRestart && !ElevationHelper.IsRunningAsAdministrator())
+        {
+            var precheckSettings = new SettingsService();
+            if (precheckSettings.Current.RunAsAdministrator && ElevationHelper.TryRestartAsAdministrator())
+            {
+                Shutdown();
+                return;
+            }
+        }
+
+        if (!TryAcquireSingleInstanceMutex(waitForPreviousExit: isElevatedRestart))
         {
             MessageBox.Show(
                 "SeShotRec уже запущен и работает в системном трее (рядом с часами).",
@@ -45,6 +59,27 @@ public partial class App : Application
         };
 
         _controller = new AppController();
+    }
+
+    private bool TryAcquireSingleInstanceMutex(bool waitForPreviousExit)
+    {
+        int attempts = waitForPreviousExit ? 30 : 1;
+        for (int i = 0; i < attempts; i++)
+        {
+            var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
+            if (createdNew)
+            {
+                _singleInstanceMutex = mutex;
+                return true;
+            }
+
+            mutex.Dispose();
+            if (i + 1 < attempts)
+            {
+                Thread.Sleep(100);
+            }
+        }
+        return false;
     }
 
     private static void RunUninstallMode()

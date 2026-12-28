@@ -84,6 +84,10 @@ public partial class SettingsWindow : Window
 
         ShowNotificationsCheck.IsChecked = _workingCopy.ShowNotifications;
         AutostartCheck.IsChecked = _workingCopy.AutostartWithWindows;
+        RunAsAdminCheck.IsChecked = _workingCopy.RunAsAdministrator;
+        AdminActiveBadge.Visibility = ElevationHelper.IsRunningAsAdministrator()
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private async Task RefreshFfmpegStatusAsync()
@@ -208,6 +212,7 @@ public partial class SettingsWindow : Window
 
         _workingCopy.ShowNotifications = ShowNotificationsCheck.IsChecked == true;
         _workingCopy.AutostartWithWindows = AutostartCheck.IsChecked == true;
+        _workingCopy.RunAsAdministrator = RunAsAdminCheck.IsChecked == true;
 
         SavedSettings = _workingCopy;
         DialogResult = true;
