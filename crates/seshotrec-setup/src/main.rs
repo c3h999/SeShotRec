@@ -1,4 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Native Studio Graphite Installer matching v1.0.5 (`SetupWindow.xaml`) 1-to-1:
+//! - Brand Header (`CardBg`) with SSR logo, `SeShotRec` bold title, version badge, subtitle
+//! - 3-step flow: Config (3 cards: `Папка установки`, `Параметры`, `Компонент видеозаписи (FFmpeg)`),
+//!   Installing Progress card, Done card with "Запустить SeShotRec сейчас" switch
+//! - Sticky Bottom Footer (`CardBg`) with `Отмена` + `Установить` / `Готово`
 
 mod installer;
 
@@ -11,8 +16,9 @@ use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_badge, draw_button, draw_card, draw_divider_h, draw_progress_bar, draw_text,
-    draw_text_field, draw_toggle_switch, ButtonStyle, UiRect,
+    draw_button, draw_card, draw_divider_h, draw_icon_badge, draw_progress_bar, draw_status_pill,
+    draw_text, draw_text_field, draw_toggle_switch, fill_rounded_rect, stroke_rounded_rect,
+    ButtonStyle, UiRect,
 };
 use ssr_ui::win32_window::{
     apply_dark_titlebar, dip_to_px, module_handle, pick_folder_dialog, px_to_dip,
@@ -31,12 +37,12 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    GWLP_USERDATA, MSG, SPI_GETWORKAREA, SWP_NOZORDER, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowLongPtrW, PostMessageW, PostQuitMessage, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, GWLP_USERDATA, MSG,
+    SPI_GETWORKAREA, SWP_NOZORDER, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
@@ -51,9 +57,10 @@ enum SetupHit {
     ToggleStartMenu,
     ToggleAutostart,
     ToggleFfmpeg,
+    ToggleLaunchAfter,
     Cancel,
     Install,
-    LaunchAndClose,
+    Finish,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +81,8 @@ struct SetupState {
     h_dip: f32,
 
     options: InstallOptions,
-    ffmpeg_already_installed: bool,
+    ffmpeg_path: Option<String>,
+    launch_after_install: bool,
     phase: Phase,
 
     progress_state: Arc<Mutex<(u32, String)>>,
@@ -89,7 +97,6 @@ struct SetupState {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    // Helper CLI used by scripts/build-release-v2.ps1 to compress SeShotRec.exe with zstd-19
     if args.len() == 4 && args[1] == "--pack-payload" {
         if let Err(e) = pack_payload(&PathBuf::from(&args[2]), &PathBuf::from(&args[3])) {
             eprintln!("pack-payload failed: {e}");
@@ -99,31 +106,24 @@ fn main() {
     }
 
     let _ = register_window_class(SETUP_CLASS, Some(setup_wnd_proc));
-    let Ok(ctx) = D2dContext::new() else {
-        return;
-    };
+    let Ok(ctx) = D2dContext::new() else { return };
 
-    let w_dip = 540.0f32;
-    let h_dip = 460.0f32;
+    let ffmpeg_path = find_installed_ffmpeg().map(|p| p.to_string_lossy().into_owned());
+    let w_dip = 568.0f32;
+    let h_dip = if ffmpeg_path.is_some() { 632.0f32 } else { 680.0f32 };
     let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     let ex_style = WS_EX_APPWINDOW;
 
     let cls = to_wide_null(SETUP_CLASS);
-    let title = to_wide_null(&format!("Установка SeShotRec v{APP_VERSION}"));
+    let title = to_wide_null("Установка — SeShotRec");
     let Ok(hwnd) = (unsafe {
         CreateWindowExW(
             ex_style,
             PCWSTR(cls.as_ptr()),
             PCWSTR(title.as_ptr()),
             style,
-            0,
-            0,
-            560,
-            500,
-            None,
-            None,
-            module_handle(),
-            None,
+            0, 0, 588, 690,
+            None, None, module_handle(), None,
         )
     }) else {
         return;
@@ -134,23 +134,11 @@ fn main() {
     let cw_px = dip_to_px(w_dip, dpi);
     let ch_px = dip_to_px(h_dip, dpi);
 
-    let mut wa = RECT {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1040,
-    };
-    let mut wr = RECT {
-        left: 0,
-        top: 0,
-        right: cw_px,
-        bottom: ch_px,
-    };
+    let mut wa = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+    let mut wr = RECT { left: 0, top: 0, right: cw_px, bottom: ch_px };
     unsafe {
         let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut wa as *mut RECT as *mut _),
+            SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut _),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
         let _ = AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, dpi as u32);
@@ -162,9 +150,7 @@ fn main() {
     }
 
     let Ok(rt) = ctx.create_hwnd_target(hwnd, cw_px as u32, ch_px as u32, dpi) else {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        unsafe { let _ = DestroyWindow(hwnd); }
         return;
     };
 
@@ -173,7 +159,6 @@ fn main() {
         .ok()
         .and_then(|(w, h, px)| create_bitmap_from_bgra(&base_rt, w, h, &px).ok());
 
-    let ffmpeg_already_installed = find_installed_ffmpeg().is_some();
     let mut state = Box::new(SetupState {
         ctx,
         rt,
@@ -183,7 +168,8 @@ fn main() {
         w_dip,
         h_dip,
         options: InstallOptions::default(),
-        ffmpeg_already_installed,
+        ffmpeg_path,
+        launch_after_install: true,
         phase: Phase::Configure,
         progress_state: Arc::new(Mutex::new((0, String::new()))),
         result_slot: Arc::new(Mutex::new(None)),
@@ -221,12 +207,10 @@ impl SetupState {
     }
 
     fn start_install(&mut self, hwnd: HWND) {
-        if self.phase == Phase::Installing {
-            return;
-        }
+        if self.phase == Phase::Installing { return; }
         self.phase = Phase::Installing;
         if let Ok(mut g) = self.progress_state.lock() {
-            *g = (5, "Подготовка к установке…".to_string());
+            *g = (5, "Подготовка…".to_string());
         }
         let opts = self.options.clone();
         let prog = self.progress_state.clone();
@@ -239,24 +223,14 @@ impl SetupState {
                     *g = (pct, msg.to_string());
                 }
                 unsafe {
-                    let _ = PostMessageW(
-                        HWND(hwnd_raw as *mut _),
-                        WM_INSTALL_PROGRESS,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                    let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_INSTALL_PROGRESS, WPARAM(0), LPARAM(0));
                 }
             });
             if let Ok(mut g) = res_slot.lock() {
                 *g = Some(res);
             }
             unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut _),
-                    WM_INSTALL_DONE,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_INSTALL_DONE, WPARAM(0), LPARAM(0));
             }
         });
     }
@@ -265,11 +239,7 @@ impl SetupState {
         match id {
             SetupHit::BrowseDir if self.phase == Phase::Configure => {
                 if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку установки SeShotRec") {
-                    let chosen = if dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("SeShotRec"))
-                        .unwrap_or(false)
-                    {
+                    let chosen = if dir.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("SeShotRec")).unwrap_or(false) {
                         dir
                     } else {
                         dir.join("SeShotRec")
@@ -286,19 +256,22 @@ impl SetupState {
             SetupHit::ToggleAutostart if self.phase == Phase::Configure => {
                 self.options.enable_autostart = !self.options.enable_autostart;
             }
-            SetupHit::ToggleFfmpeg if self.phase == Phase::Configure && !self.ffmpeg_already_installed => {
+            SetupHit::ToggleFfmpeg if self.phase == Phase::Configure && self.ffmpeg_path.is_none() => {
                 self.options.install_ffmpeg_if_missing = !self.options.install_ffmpeg_if_missing;
+            }
+            SetupHit::ToggleLaunchAfter if self.phase == Phase::Done => {
+                self.launch_after_install = !self.launch_after_install;
             }
             SetupHit::Install if self.phase == Phase::Configure || self.phase == Phase::Error => {
                 self.start_install(hwnd);
             }
-            SetupHit::LaunchAndClose => {
-                if let Some(exe) = &self.installed_exe {
-                    launch_installed_exe(exe);
+            SetupHit::Finish => {
+                if self.launch_after_install {
+                    if let Some(exe) = &self.installed_exe {
+                        launch_installed_exe(exe);
+                    }
                 }
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
+                unsafe { let _ = DestroyWindow(hwnd); }
             }
             SetupHit::Cancel if self.phase != Phase::Installing => unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -310,192 +283,132 @@ impl SetupState {
     fn render(&mut self) {
         self.hits.clear();
         let rt: ID2D1RenderTarget = self.rt.clone().into();
+        let header_h = 76.0f32;
+        let footer_y = self.h_dip - 62.0;
 
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&theme::CANVAS_BG));
 
-            // Header with Brand Logo
+            // ---- Brand Header (`CardBg`, matching SetupWindow.xaml 1-to-1) ----
+            fill_rounded_rect(&rt, UiRect::new(0.0, 0.0, self.w_dip, header_h), 0.0, theme::CARD_BG);
             if let Some(bmp) = &self.logo {
-                let rc = D2D_RECT_F {
-                    left: 22.0,
-                    top: 18.0,
-                    right: 66.0,
-                    bottom: 62.0,
-                };
+                let rc = D2D_RECT_F { left: 22.0, top: 17.0, right: 64.0, bottom: 59.0 };
                 rt.DrawBitmap(bmp, Some(&rc), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
-            draw_text(
-                &rt,
-                &self.ctx,
-                UiRect::new(80.0, 18.0, 260.0, 24.0),
-                "Установка SeShotRec",
-                &self.ctx.font_18_bold,
-                theme::TEXT_PRIMARY,
-                false,
-                false,
-            );
-            draw_text(
-                &rt,
-                &self.ctx,
-                UiRect::new(80.0, 44.0, 360.0, 18.0),
-                &format!("Лёгкий скриншотер и запись экрана · v{APP_VERSION} (Rust)"),
-                &self.ctx.font_12,
-                theme::TEXT_MUTED,
-                false,
-                false,
-            );
-            draw_divider_h(&rt, 0.0, self.w_dip, 78.0);
+            draw_text(&rt, &self.ctx, UiRect::new(78.0, 15.0, 112.0, 24.0), "SeShotRec", &self.ctx.font_18_bold, theme::TEXT_PRIMARY, false, false);
+            let vb = UiRect::new(186.0, 18.0, 56.0, 21.0);
+            fill_rounded_rect(&rt, vb, 6.0, theme::CONTROL_BG);
+            stroke_rounded_rect(&rt, vb, 6.0, theme::PANEL_BORDER, 1.0);
+            draw_text(&rt, &self.ctx, vb, &format!("v{APP_VERSION}"), &self.ctx.font_11, theme::TEXT_SECONDARY, true, false);
+            draw_text(&rt, &self.ctx, UiRect::new(78.0, 42.0, 440.0, 18.0), "Мастер установки скриншотера и видеорекордера экрана", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+            draw_divider_h(&rt, 0.0, self.w_dip, header_h - 0.5);
 
-            // Install path card
-            let path_card = UiRect::new(22.0, 94.0, self.w_dip - 44.0, 82.0);
-            draw_card(&rt, path_card);
-            draw_text(
-                &rt,
-                &self.ctx,
-                UiRect::new(path_card.x + 14.0, path_card.y + 10.0, 300.0, 20.0),
-                "Папка установки",
-                &self.ctx.font_12_semi,
-                theme::TEXT_PRIMARY,
-                false,
-                false,
-            );
-            let field_r = UiRect::new(path_card.x + 14.0, path_card.y + 38.0, path_card.w - 128.0, 32.0);
-            draw_text_field(
-                &rt,
-                &self.ctx,
-                field_r,
-                &self.options.install_dir.to_string_lossy(),
-                "",
-                false,
-                false,
-            );
-            let browse_r = UiRect::new(path_card.right() - 14.0 - 94.0, path_card.y + 38.0, 94.0, 32.0);
-            draw_button(
-                &rt,
-                &self.ctx,
-                &mut self.icons,
-                browse_r,
-                Some(IconName::Folder),
-                "Обзор…",
-                ButtonStyle::Secondary,
-                self.hovered == Some(SetupHit::BrowseDir),
-                self.pressed == Some(SetupHit::BrowseDir),
-                self.phase == Phase::Configure,
-                false,
-            );
-            self.hits.push((SetupHit::BrowseDir, browse_r));
+            let card_x = 22.0f32;
+            let card_w = self.w_dip - 44.0;
+            let inner_x = card_x + 18.0;
+            let inner_w = card_w - 36.0;
 
-            // Options card
-            let opt_card = UiRect::new(22.0, 188.0, self.w_dip - 44.0, 154.0);
-            draw_card(&rt, opt_card);
-            let rows = [
-                ("Создать ярлык на рабочем столе", self.options.create_desktop_shortcut, SetupHit::ToggleDesktop),
-                ("Добавить ярлык в меню «Пуск»", self.options.create_start_menu_shortcut, SetupHit::ToggleStartMenu),
-                ("Запускать SeShotRec вместе с Windows", self.options.enable_autostart, SetupHit::ToggleAutostart),
-            ];
-            let mut ry = opt_card.y + 12.0;
-            for (lbl, checked, hit) in rows {
-                draw_text(&rt, &self.ctx, UiRect::new(opt_card.x + 14.0, ry, opt_card.w - 76.0, 30.0), lbl, &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-                let sw = UiRect::new(opt_card.right() - 14.0 - 44.0, ry, 44.0, 30.0);
-                draw_toggle_switch(&rt, sw, checked, self.hovered == Some(hit) && self.phase == Phase::Configure);
-                self.hits.push((hit, sw));
-                ry += 34.0;
-            }
-
-            // FFmpeg row
-            draw_text(
-                &rt,
-                &self.ctx,
-                UiRect::new(opt_card.x + 14.0, ry, opt_card.w - 150.0, 30.0),
-                "Установить FFmpeg для записи видео",
-                &self.ctx.font_12,
-                theme::TEXT_SECONDARY,
-                false,
-                false,
-            );
-            if self.ffmpeg_already_installed {
-                draw_badge(
-                    &rt,
-                    &self.ctx,
-                    UiRect::new(opt_card.right() - 14.0 - 118.0, ry + 4.0, 118.0, 22.0),
-                    "Уже установлен",
-                    theme::SUCCESS_SUBTLE_BG,
-                    theme::SUCCESS_SUBTLE_BORDER,
-                    theme::SUCCESS_TEXT,
-                );
-            } else {
-                let sw = UiRect::new(opt_card.right() - 14.0 - 44.0, ry, 44.0, 30.0);
-                draw_toggle_switch(
-                    &rt,
-                    sw,
-                    self.options.install_ffmpeg_if_missing,
-                    self.hovered == Some(SetupHit::ToggleFfmpeg) && self.phase == Phase::Configure,
-                );
-                self.hits.push((SetupHit::ToggleFfmpeg, sw));
-            }
-
-            // Status / Progress area
             match self.phase {
-                Phase::Configure => {}
+                Phase::Configure | Phase::Error => {
+                    let mut y = header_h + 18.0;
+
+                    // Card 1: Папка установки
+                    let c1_h = 108.0f32;
+                    draw_card(&rt, UiRect::new(card_x, y, card_w, c1_h));
+                    draw_icon_badge(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, y + 16.0, 30.0, 30.0), 8.0, IconName::Folder, 15.0, theme::CONTROL_BG, theme::PANEL_BORDER, theme::TEXT_PRIMARY);
+                    draw_text(&rt, &self.ctx, UiRect::new(inner_x + 40.0, y + 16.0, 300.0, 30.0), "Папка установки", &self.ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
+
+                    let field_r = UiRect::new(inner_x, y + 58.0, inner_w - 120.0, 34.0);
+                    draw_text_field(&rt, &self.ctx, field_r, &self.options.install_dir.to_string_lossy(), "", false, false);
+                    let browse_r = UiRect::new(inner_x + inner_w - 112.0, y + 58.0, 112.0, 34.0);
+                    draw_button(&rt, &self.ctx, &mut self.icons, browse_r, Some(IconName::Folder), "Обзор…", ButtonStyle::Secondary, self.hovered == Some(SetupHit::BrowseDir), self.pressed == Some(SetupHit::BrowseDir), true, false);
+                    self.hits.push((SetupHit::BrowseDir, browse_r));
+                    y += c1_h + 16.0;
+
+                    // Card 2: Параметры
+                    let c2_h = 222.0f32;
+                    draw_card(&rt, UiRect::new(card_x, y, card_w, c2_h));
+                    draw_icon_badge(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, y + 16.0, 30.0, 30.0), 8.0, IconName::Settings, 15.0, theme::CONTROL_BG, theme::PANEL_BORDER, theme::TEXT_PRIMARY);
+                    draw_text(&rt, &self.ctx, UiRect::new(inner_x + 40.0, y + 16.0, 300.0, 30.0), "Параметры", &self.ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
+
+                    let mut ry = y + 60.0;
+                    let rows = [
+                        ("Ярлык на рабочем столе", "Быстрый запуск SeShotRec с рабочего стола", self.options.create_desktop_shortcut, SetupHit::ToggleDesktop),
+                        ("Ярлык в меню «Пуск»", "Добавить SeShotRec в список программ Windows", self.options.create_start_menu_shortcut, SetupHit::ToggleStartMenu),
+                        ("Запускать вместе с Windows", "Программа автоматически запустится в трее при входе в систему", self.options.enable_autostart, SetupHit::ToggleAutostart),
+                    ];
+                    for (t, sub, chk, hit) in rows {
+                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w - 58.0, 20.0), t, &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry + 20.0, inner_w - 58.0, 18.0), sub, &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+                        draw_toggle_switch(&rt, UiRect::new(inner_x + inner_w - 44.0, ry + 4.0, 44.0, 30.0), chk, self.hovered == Some(hit));
+                        self.hits.push((hit, UiRect::new(inner_x, ry, inner_w, 38.0)));
+                        ry += 52.0;
+                    }
+                    y += c2_h + 16.0;
+
+                    // Card 3: Компонент видеозаписи (FFmpeg)
+                    let ff_ok = self.ffmpeg_path.is_some();
+                    let c3_h = if ff_ok { 106.0f32 } else { 158.0f32 };
+                    draw_card(&rt, UiRect::new(card_x, y, card_w, c3_h));
+                    draw_icon_badge(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, y + 16.0, 30.0, 30.0), 8.0, IconName::VideoCamera, 15.0, theme::RECORD_SUBTLE_BG, theme::RECORD_SUBTLE_BORDER, theme::RECORD_TEXT);
+                    draw_text(&rt, &self.ctx, UiRect::new(inner_x + 40.0, y + 16.0, 360.0, 30.0), "Компонент видеозаписи (FFmpeg)", &self.ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
+
+                    let ff_txt = match &self.ffmpeg_path {
+                        Some(p) => format!("Найден: {p}"),
+                        None => "FFmpeg не найден — можно установить автоматически".to_string(),
+                    };
+                    draw_status_pill(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, y + 58.0, inner_w, 32.0), ff_ok, &ff_txt);
+
+                    if !ff_ok {
+                        let sy = y + 104.0;
+                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy, inner_w - 58.0, 20.0), "Установить FFmpeg автоматически (winget)", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy + 20.0, inner_w - 58.0, 18.0), "Необходим для записи видео MP4 со звуком", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+                        draw_toggle_switch(&rt, UiRect::new(inner_x + inner_w - 44.0, sy + 4.0, 44.0, 30.0), self.options.install_ffmpeg_if_missing, self.hovered == Some(SetupHit::ToggleFfmpeg));
+                        self.hits.push((SetupHit::ToggleFfmpeg, UiRect::new(inner_x, sy, inner_w, 38.0)));
+                    }
+
+                    if self.phase == Phase::Error && !self.error_message.is_empty() {
+                        draw_text(&rt, &self.ctx, UiRect::new(card_x, y + c3_h + 10.0, card_w, 36.0), &self.error_message, &self.ctx.font_12, theme::RECORD_TEXT, false, true);
+                    }
+                }
                 Phase::Installing => {
-                    let (pct, status) = self
-                        .progress_state
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or((0, String::new()));
-                    draw_text(
-                        &rt,
-                        &self.ctx,
-                        UiRect::new(22.0, 354.0, self.w_dip - 44.0, 18.0),
-                        &format!("{status} ({pct}%)"),
-                        &self.ctx.font_12,
-                        theme::TEXT_SECONDARY,
-                        false,
-                        false,
-                    );
-                    draw_progress_bar(&rt, UiRect::new(22.0, 376.0, self.w_dip - 44.0, 7.0), pct as f32 / 100.0);
+                    let card = UiRect::new(card_x, header_h + 24.0, card_w, 124.0);
+                    draw_card(&rt, card);
+                    let (pct, status) = self.progress_state.lock().map(|g| g.clone()).unwrap_or((0, String::new()));
+                    draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, card.y + 24.0, card.w - 44.0, 24.0), "Установка SeShotRec…", &self.ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
+                    draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, card.y + 52.0, card.w - 44.0, 20.0), &format!("{status} ({pct}%)"), &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+                    draw_progress_bar(&rt, UiRect::new(card.x + 22.0, card.y + 88.0, card.w - 44.0, 8.0), pct as f32 / 100.0);
                 }
                 Phase::Done => {
-                    draw_text(
-                        &rt,
-                        &self.ctx,
-                        UiRect::new(22.0, 354.0, self.w_dip - 44.0, 20.0),
-                        "SeShotRec успешно установлен!",
-                        &self.ctx.font_13_semi,
-                        theme::SUCCESS_TEXT,
-                        false,
-                        false,
-                    );
-                    draw_progress_bar(&rt, UiRect::new(22.0, 378.0, self.w_dip - 44.0, 6.0), 1.0);
-                }
-                Phase::Error => {
-                    draw_text(
-                        &rt,
-                        &self.ctx,
-                        UiRect::new(22.0, 350.0, self.w_dip - 44.0, 42.0),
-                        &self.error_message,
-                        &self.ctx.font_12,
-                        theme::RECORD_TEXT,
-                        false,
-                        true,
-                    );
+                    let card = UiRect::new(card_x, header_h + 24.0, card_w, 166.0);
+                    draw_card(&rt, card);
+                    draw_icon_badge(&rt, &self.ctx, &mut self.icons, UiRect::new(card.x + 22.0, card.y + 22.0, 42.0, 42.0), 10.0, IconName::Check, 20.0, theme::SUCCESS_SUBTLE_BG, theme::SUCCESS_SUBTLE_BORDER, theme::SUCCESS_TEXT);
+                    draw_text(&rt, &self.ctx, UiRect::new(card.x + 78.0, card.y + 22.0, card.w - 100.0, 22.0), "SeShotRec успешно установлен", &self.ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
+                    let path_s = self.installed_exe.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    draw_text(&rt, &self.ctx, UiRect::new(card.x + 78.0, card.y + 46.0, card.w - 100.0, 18.0), &path_s, &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+
+                    draw_divider_h(&rt, card.x + 22.0, card.right() - 22.0, card.y + 84.0);
+
+                    let sy = card.y + 102.0;
+                    draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, sy, card.w - 102.0, 20.0), "Запустить SeShotRec сейчас", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+                    draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, sy + 20.0, card.w - 102.0, 18.0), "Приложение откроется в системном трее рядом с часами", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+                    draw_toggle_switch(&rt, UiRect::new(card.right() - 66.0, sy + 4.0, 44.0, 30.0), self.launch_after_install, self.hovered == Some(SetupHit::ToggleLaunchAfter));
+                    self.hits.push((SetupHit::ToggleLaunchAfter, UiRect::new(card.x + 22.0, sy, card.w - 44.0, 38.0)));
                 }
             }
 
-            // Footer Buttons
-            draw_divider_h(&rt, 0.0, self.w_dip, self.h_dip - 62.0);
-            let btn_y = self.h_dip - 48.0;
+            // ---- Sticky Bottom Footer (`CardBg`) ----
+            fill_rounded_rect(&rt, UiRect::new(0.0, footer_y, self.w_dip, 62.0), 0.0, theme::CARD_BG);
+            draw_divider_h(&rt, 0.0, self.w_dip, footer_y + 0.5);
+            let btn_y = footer_y + 14.0;
             if self.phase == Phase::Done {
-                let launch_r = UiRect::new(self.w_dip - 22.0 - 178.0, btn_y, 178.0, 36.0);
-                let close_r = UiRect::new(launch_r.x - 10.0 - 96.0, btn_y, 96.0, 36.0);
-                draw_button(&rt, &self.ctx, &mut self.icons, close_r, None, "Закрыть", ButtonStyle::Secondary, self.hovered == Some(SetupHit::Cancel), self.pressed == Some(SetupHit::Cancel), true, false);
-                draw_button(&rt, &self.ctx, &mut self.icons, launch_r, Some(IconName::Play), "Запустить SeShotRec", ButtonStyle::PrimarySatin, self.hovered == Some(SetupHit::LaunchAndClose), self.pressed == Some(SetupHit::LaunchAndClose), true, false);
-                self.hits.push((SetupHit::Cancel, close_r));
-                self.hits.push((SetupHit::LaunchAndClose, launch_r));
+                let fin_r = UiRect::new(self.w_dip - 22.0 - 118.0, btn_y, 118.0, 34.0);
+                draw_button(&rt, &self.ctx, &mut self.icons, fin_r, Some(IconName::Check), "Готово", ButtonStyle::PrimarySatin, self.hovered == Some(SetupHit::Finish), self.pressed == Some(SetupHit::Finish), true, false);
+                self.hits.push((SetupHit::Finish, fin_r));
             } else {
-                let inst_r = UiRect::new(self.w_dip - 22.0 - 144.0, btn_y, 144.0, 36.0);
-                let cancel_r = UiRect::new(inst_r.x - 10.0 - 96.0, btn_y, 96.0, 36.0);
+                let inst_r = UiRect::new(self.w_dip - 22.0 - 138.0, btn_y, 138.0, 34.0);
+                let cancel_r = UiRect::new(inst_r.x - 10.0 - 108.0, btn_y, 108.0, 34.0);
                 draw_button(&rt, &self.ctx, &mut self.icons, cancel_r, None, "Отмена", ButtonStyle::Secondary, self.hovered == Some(SetupHit::Cancel), self.pressed == Some(SetupHit::Cancel), self.phase != Phase::Installing, false);
                 draw_button(&rt, &self.ctx, &mut self.icons, inst_r, Some(IconName::Download), if self.phase == Phase::Installing { "Установка…" } else { "Установить" }, ButtonStyle::PrimarySatin, self.hovered == Some(SetupHit::Install), self.pressed == Some(SetupHit::Install), self.phase != Phase::Installing, false);
                 self.hits.push((SetupHit::Cancel, cancel_r));
@@ -507,12 +420,7 @@ impl SetupState {
     }
 }
 
-unsafe extern "system" fn setup_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SetupState;
     if !ptr.is_null() {
         let st = &mut *ptr;
@@ -544,11 +452,9 @@ unsafe extern "system" fn setup_wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
-            WM_KEYDOWN => {
-                if wparam.0 as u16 == VK_ESCAPE.0 && st.phase != Phase::Installing {
-                    let _ = DestroyWindow(hwnd);
-                    return LRESULT(0);
-                }
+            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && st.phase != Phase::Installing => {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
             }
             WM_MOUSEMOVE => {
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);

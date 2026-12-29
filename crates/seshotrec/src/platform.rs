@@ -393,3 +393,32 @@ pub fn save_screenshot_dialog(owner: HWND, default_name: &str, default_ext: &str
         path
     }
 }
+
+/// Modern Windows Open File dialog (`IFileOpenDialog`) for selecting `ffmpeg.exe`.
+pub fn pick_ffmpeg_exe_dialog(owner: HWND) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        let _ = dialog.SetOptions(opts | FOS_FORCEFILESYSTEM);
+
+        let title_w = to_wide_null("Укажите ffmpeg.exe");
+        let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+        let exe_name = to_wide_null("FFmpeg (ffmpeg.exe)");
+        let exe_spec = to_wide_null("ffmpeg.exe;*.exe");
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(exe_name.as_ptr()),
+            pszSpec: PCWSTR(exe_spec.as_ptr()),
+        }];
+        let _ = dialog.SetFileTypes(&filters);
+
+        dialog.Show(owner).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = pwstr.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+        path
+    }
+}

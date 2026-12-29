@@ -327,6 +327,7 @@ fn button_colors(
     }
 }
 
+/// Studio Graphite Satin Silver toggle switch (matches v1.0.5 `ModernSwitchStyle` 1-to-1).
 pub fn draw_toggle_switch(rt: &ID2D1RenderTarget, rect: UiRect, checked: bool, hovered: bool) {
     let track_h = 22.0f32;
     let track_w = 40.0f32;
@@ -335,16 +336,22 @@ pub fn draw_toggle_switch(rt: &ID2D1RenderTarget, rect: UiRect, checked: bool, h
     let track = UiRect::new(tx, ty, track_w, track_h);
 
     let track_bg = if checked {
-        theme::SUCCESS_EMERALD
+        if hovered {
+            theme::PRIMARY_CTA_HOVER
+        } else {
+            theme::PRIMARY_CTA_BG
+        }
     } else if hovered {
-        theme::PRESSED_BG
+        theme::HOVER_BG
     } else {
         theme::CONTROL_BG
     };
     let track_border = if checked {
-        theme::SUCCESS_EMERALD
-    } else {
+        theme::PRIMARY_CTA_BG
+    } else if hovered {
         theme::INPUT_BORDER
+    } else {
+        theme::PANEL_BORDER
     };
 
     fill_rounded_rect(rt, track, track_h * 0.5, track_bg);
@@ -357,7 +364,11 @@ pub fn draw_toggle_switch(rt: &ID2D1RenderTarget, rect: UiRect, checked: bool, h
         tx + 3.5 + thumb_r
     };
     let cy = ty + track_h * 0.5;
-    let thumb_color = if checked { theme::WHITE } else { theme::TEXT_SECONDARY };
+    let thumb_color = if checked {
+        theme::CANVAS_BG
+    } else {
+        theme::TEXT_MUTED
+    };
     unsafe {
         if let Ok(brush) = rt.CreateSolidColorBrush(&thumb_color, None) {
             rt.FillEllipse(
@@ -370,6 +381,125 @@ pub fn draw_toggle_switch(rt: &ID2D1RenderTarget, rect: UiRect, checked: bool, h
             );
         }
     }
+}
+
+/// Square rounded icon badge used in Settings/Setup section headers (`30x30`, radius `8px`).
+pub fn draw_icon_badge(
+    rt: &ID2D1RenderTarget,
+    ctx: &D2dContext,
+    icons: &mut IconCache,
+    rect: UiRect,
+    radius: f32,
+    icon: IconName,
+    icon_size: f32,
+    bg: D2D1_COLOR_F,
+    border: D2D1_COLOR_F,
+    fg: D2D1_COLOR_F,
+) {
+    fill_rounded_rect(rt, rect, radius, bg);
+    stroke_rounded_rect(rt, rect, radius, border, 1.0);
+    let ix = rect.x + (rect.w - icon_size) * 0.5;
+    let iy = rect.y + (rect.h - icon_size) * 0.5;
+    icons.draw(rt, ctx, icon, ix, iy, icon_size, fg, 1.65);
+}
+
+/// Modern Studio Graphite ComboBox control (`ModernComboBoxStyle` 1-to-1).
+pub fn draw_combobox(
+    rt: &ID2D1RenderTarget,
+    ctx: &D2dContext,
+    icons: &mut IconCache,
+    rect: UiRect,
+    value_text: &str,
+    open: bool,
+    hovered: bool,
+) {
+    let bg = if open {
+        theme::CARD_ELEVATED
+    } else if hovered {
+        theme::HOVER_BG
+    } else {
+        theme::CONTROL_BG
+    };
+    let border = if open {
+        theme::FOCUS_BORDER
+    } else if hovered {
+        theme::INPUT_BORDER
+    } else {
+        theme::PANEL_BORDER
+    };
+
+    fill_rounded_rect(rt, rect, theme::RADIUS_BUTTON, bg);
+    stroke_rounded_rect(rt, rect, theme::RADIUS_BUTTON, border, 1.0);
+
+    draw_text(
+        rt,
+        ctx,
+        UiRect::new(rect.x + 12.0, rect.y, (rect.w - 38.0).max(1.0), rect.h),
+        value_text,
+        &ctx.font_13,
+        theme::TEXT_PRIMARY,
+        false,
+        false,
+    );
+
+    icons.draw(
+        rt,
+        ctx,
+        IconName::NavArrowDown,
+        rect.right() - 26.0,
+        rect.y + (rect.h - 15.0) * 0.5,
+        15.0,
+        theme::TEXT_SECONDARY,
+        1.65,
+    );
+}
+
+/// Status pill bar (used for FFmpeg status in Settings & Setup).
+pub fn draw_status_pill(
+    rt: &ID2D1RenderTarget,
+    ctx: &D2dContext,
+    icons: &mut IconCache,
+    rect: UiRect,
+    ok: bool,
+    text: &str,
+) {
+    let (bg, border, fg, icon) = if ok {
+        (
+            theme::SUCCESS_SUBTLE_BG,
+            theme::SUCCESS_SUBTLE_BORDER,
+            theme::SUCCESS_TEXT,
+            IconName::Check,
+        )
+    } else {
+        (
+            theme::PAUSE_SUBTLE_BG,
+            theme::PAUSE_SUBTLE_BORDER,
+            theme::PAUSE_TEXT,
+            IconName::WarningCircle,
+        )
+    };
+    fill_rounded_rect(rt, rect, theme::RADIUS_BUTTON, bg);
+    stroke_rounded_rect(rt, rect, theme::RADIUS_BUTTON, border, 1.0);
+    icons.draw(
+        rt,
+        ctx,
+        icon,
+        rect.x + 10.0,
+        rect.y + (rect.h - 14.0) * 0.5,
+        14.0,
+        fg,
+        1.65,
+    );
+    draw_text(
+        rt,
+        ctx,
+        UiRect::new(rect.x + 32.0, rect.y, (rect.w - 42.0).max(1.0), rect.h),
+        text,
+        &ctx.font_12,
+        fg,
+        false,
+        false,
+    );
 }
 
 pub fn draw_text(

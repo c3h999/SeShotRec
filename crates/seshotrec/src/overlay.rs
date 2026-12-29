@@ -1,9 +1,10 @@
 //! Full-virtual-screen freeze-frame capture overlay rendered on Direct2D.
-//! - Single BGRA32 buffer (dropped immediately on overlay close).
-//! - 8 resize handles + full-edge resizing + 18px panel clearance.
-//! - Exact 5 annotation tools: Select, Pen, Line, Arrow, Blur + Color/Thickness popover + Undo/Redo.
-//! - Exact bottom action bar order:
-//!   Запись, Звук, Микрофон | Весь экран, Сохранить, Копировать | Закрыть.
+//! Matches SeShotRec v1.0.5 (`SelectionOverlayWindow.xaml` & `overlay.png`) 1-to-1:
+//! - Frosted graphite HintBanner with brand logo + `Ctrl+A` / `Esc` keycap pills
+//! - `#E2E6EE` 1.75px selection border + 8 rounded-square 9x9 handles (`r=3`) + 18px panel clearance
+//! - Live pixelated Blur mosaic sampled directly from the captured screen buffer
+//! - 136px DrawingToolbar with 5 tools + Color/Thickness 4x2 & 3-bar popover + Undo/Redo
+//! - ActionToolbar with single filled Record CTA, Audio toggles, Expand/Save/Copy Ghost buttons, Close
 
 use ssr_core::annotations::{
     compute_arrow_geometry, AnnotationHistory, AnnotationItem, AnnotationTool, PointF, RectF,
@@ -12,7 +13,7 @@ use ssr_core::annotations::{
 use ssr_core::image_export::{render_annotated_region, BgraFrame};
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::to_wide_null;
-use ssr_ui::d2d::{create_bitmap_from_bgra, D2dContext};
+use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext};
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
@@ -23,25 +24,26 @@ use ssr_ui::win32_window::{module_handle, px_to_dip, register_window_class, wind
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
 };
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN,
+    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, LoadCursorW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_HAND,
-    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_SHOW, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongPtrW, LoadCursorW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const OVERLAY_CLASS: &str = "SeShotRec_SelectionOverlay";
 
 pub enum OverlayOutcome {
@@ -110,10 +112,11 @@ struct OverlayState {
     ctx: D2dContext,
     rt: ID2D1HwndRenderTarget,
     bg_bitmap: ID2D1Bitmap,
+    logo_bitmap: Option<ID2D1Bitmap>,
     icons: IconCache,
 
     has_selection: bool,
-    selection: UiRect, // in DIPs relative to overlay top-left
+    selection: UiRect,
     drag_mode: DragMode,
     drag_anchor: (f32, f32),
     drag_start_sel: UiRect,
@@ -131,7 +134,6 @@ struct OverlayState {
     quick_save_on_ctrl_s: bool,
     on_audio_changed: Option<Box<dyn FnMut(bool, bool)>>,
 
-    // Cached layout rects for hit testing
     tool_panel_rect: UiRect,
     action_panel_rect: UiRect,
     popover_rect: UiRect,
@@ -146,8 +148,6 @@ struct OverlayState {
     outcome: Option<OverlayOutcome>,
 }
 
-/// Runs the freeze-frame capture overlay modally on the UI thread, dropping all GPU/pixel buffers
-/// before returning `OverlayOutcome`.
 pub fn run_selection_overlay<F>(
     virtual_bounds: CaptureRegion,
     screen: BgraFrame,
@@ -199,12 +199,18 @@ where
     };
 
     let base_rt: ID2D1RenderTarget = rt.clone().into();
-    let Ok(bg_bitmap) = create_bitmap_from_bgra(&base_rt, screen.width, screen.height, &screen.pixels) else {
+    let Ok(bg_bitmap) =
+        create_bitmap_from_bgra(&base_rt, screen.width, screen.height, &screen.pixels)
+    else {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
         return OverlayOutcome::Cancelled;
     };
+
+    let logo_bitmap = decode_png_to_premul_bgra(LOGO_PNG_BYTES)
+        .ok()
+        .and_then(|(w, h, px)| create_bitmap_from_bgra(&base_rt, w, h, &px).ok());
 
     let width_dip = px_to_dip(virtual_bounds.width, dpi);
     let height_dip = px_to_dip(virtual_bounds.height, dpi);
@@ -218,6 +224,7 @@ where
         ctx,
         rt,
         bg_bitmap,
+        logo_bitmap,
         icons: IconCache::new(),
         has_selection: false,
         selection: UiRect::default(),
@@ -226,7 +233,7 @@ where
         drag_start_sel: UiRect::default(),
         active_tool: AnnotationTool::Select,
         active_color: theme::ANNOTATION_COLORS[0],
-        active_thickness: theme::ANNOTATION_THICKNESSES[1],
+        active_thickness: theme::ANNOTATION_THICKNESSES[1], // 4.0px medium
         color_popover_open: false,
         history: AnnotationHistory::default(),
         active_item: None,
@@ -253,7 +260,6 @@ where
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        // Modal message loop scoped strictly to this overlay (never posts WM_QUIT to main loop)
         let mut msg = MSG::default();
         while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -348,30 +354,27 @@ impl OverlayState {
             return;
         }
 
-        // Exact 18px clearance from selection border so resize handles never collide with toolbars!
+        // Exact 18px clearance from selection border (prevents overlap with 8 handles!)
         const GAP: f32 = 18.0;
         const MARGIN: f32 = 12.0;
         const PAD: f32 = 6.0;
 
-        // 1. Vertical Tool Panel (right of selection, flips left or inside if off-screen)
-        let tool_w = 124.0f32;
-        let row_h = 30.0f32;
+        // 1. Vertical DrawingToolbar (`MinWidth=136`, matching overlay.png 1-to-1)
+        let tool_w = 136.0f32;
+        let row_h = 32.0f32;
         let row_gap = 2.0f32;
-        let tool_h = PAD * 2.0 + 8.0 * row_h + 7.0 * row_gap + 10.0; // +10 for divider
+        let tool_h = PAD * 2.0 + 8.0 * row_h + 7.0 * row_gap + 13.0;
 
         let mut tx = self.selection.right() + GAP;
         if tx + tool_w + MARGIN > self.width_dip {
             tx = self.selection.x - GAP - tool_w;
         }
         if tx < MARGIN {
-            tx = (self.selection.right() - tool_w - 10.0).clamp(MARGIN, self.width_dip - tool_w - MARGIN);
+            tx = (self.selection.right() - tool_w - 10.0)
+                .clamp(MARGIN, (self.width_dip - tool_w - MARGIN).max(MARGIN));
         }
-        let ty = self
-            .selection
-            .bottom()
-            .min(self.height_dip - MARGIN)
-            - tool_h;
-        let ty = ty.clamp(MARGIN, (self.height_dip - tool_h - MARGIN).max(MARGIN));
+        let ty = (self.selection.bottom().min(self.height_dip - MARGIN) - tool_h)
+            .clamp(MARGIN, (self.height_dip - tool_h - MARGIN).max(MARGIN));
         self.tool_panel_rect = UiRect::new(tx, ty, tool_w, tool_h);
 
         let tool_defs: [(UiHit, Option<IconName>, &'static str, bool); 8] = [
@@ -395,14 +398,14 @@ impl OverlayState {
             });
             cy += row_h + row_gap;
             if divider_after {
-                cy += 10.0;
+                cy += 13.0;
             }
         }
 
-        // 2. Horizontal Action Bar (below selection, exact button order!)
-        // Order: Запись, Звук, Микрофон | Весь экран, Сохранить, Копировать | Закрыть
+        // 2. Horizontal ActionToolbar (exact order & Expand icon from overlay.png)
+        // Запись | Звук | Микрофон | Весь экран | Сохранить | Копировать | Закрыть
         let action_defs: [(UiHit, IconName, &'static str, f32, bool); 7] = [
-            (UiHit::Record, IconName::VideoCamera, "Запись", 86.0, false),
+            (UiHit::Record, IconName::VideoCamera, "Запись", 88.0, false),
             (
                 UiHit::Sound,
                 if self.record_system_audio { IconName::SoundHigh } else { IconName::SoundOff },
@@ -417,8 +420,8 @@ impl OverlayState {
                 104.0,
                 true,
             ),
-            (UiHit::Fullscreen, IconName::Maximize, "Весь экран", 108.0, false),
-            (UiHit::Save, IconName::FloppyDisk, "Сохранить", 106.0, false),
+            (UiHit::Fullscreen, IconName::Expand, "Весь экран", 106.0, false),
+            (UiHit::Save, IconName::FloppyDisk, "Сохранить", 104.0, false),
             (UiHit::Copy, IconName::Copy, "Копировать", 112.0, true),
             (UiHit::Close, IconName::Xmark, "Закрыть", 92.0, false),
         ];
@@ -430,9 +433,10 @@ impl OverlayState {
             + (action_defs.len() as f32 - 1.0) * btn_gap
             + 2.0 * div_w;
         let action_w = total_btns_w + PAD * 2.0;
-        let action_h = btn_h + PAD * 2.0;
+        let action_h = btn_h + 10.0; // Padding="6,5"
 
-        let ax = (self.selection.right() - action_w).clamp(MARGIN, (self.width_dip - action_w - MARGIN).max(MARGIN));
+        let ax = (self.selection.right() - action_w)
+            .clamp(MARGIN, (self.width_dip - action_w - MARGIN).max(MARGIN));
         let mut ay = self.selection.bottom() + GAP;
         if ay + action_h + MARGIN > self.height_dip {
             ay = self.selection.y - GAP - action_h;
@@ -446,7 +450,7 @@ impl OverlayState {
         for (hit, icon, label, bw, divider_after) in action_defs {
             self.buttons.push(OverlayButton {
                 hit,
-                rect: UiRect::new(cx, ay + PAD, bw, btn_h),
+                rect: UiRect::new(cx, ay + 5.0, bw, btn_h),
                 icon: Some(icon),
                 label,
             });
@@ -456,42 +460,42 @@ impl OverlayState {
             }
         }
 
-        // 3. Color & Thickness Popover (anchored beside Tool Panel when open)
+        // 3. Color & Thickness Popover (matches SelectionOverlayWindow.xaml: 4x2 colors + 3 thickness bars)
         if self.color_popover_open {
-            let pop_w = 216.0f32;
-            let pop_h = 96.0f32;
+            let pop_w = 164.0f32;
+            let pop_h = 176.0f32;
             let mut px = self.tool_panel_rect.x - 10.0 - pop_w;
             if px < MARGIN {
                 px = self.tool_panel_rect.right() + 10.0;
             }
-            let py = (self.tool_panel_rect.y + 165.0)
+            let py = (self.tool_panel_rect.y + 130.0)
                 .clamp(MARGIN, (self.height_dip - pop_h - MARGIN).max(MARGIN));
             self.popover_rect = UiRect::new(px, py, pop_w, pop_h);
 
-            // 7 color circles row
-            let sw_size = 24.0f32;
-            let sw_gap = 4.0f32;
-            let sw_total = 7.0 * sw_size + 6.0 * sw_gap;
-            let sw_x0 = px + (pop_w - sw_total) * 0.5;
-            let sw_y = py + 14.0;
+            // 4x2 grid of 8 colors
+            let cell = 32.0f32;
+            let gap = 4.0f32;
+            let gx0 = px + 12.0;
+            let gy0 = py + 32.0;
             for i in 0..theme::ANNOTATION_COLORS.len() {
+                let col = (i % 4) as f32;
+                let row = (i / 4) as f32;
                 self.swatch_rects.push((
                     UiHit::ColorSwatch(i),
-                    UiRect::new(sw_x0 + i as f32 * (sw_size + sw_gap), sw_y, sw_size, sw_size),
+                    UiRect::new(gx0 + col * (cell + gap), gy0 + row * (cell + gap), cell, cell),
                 ));
             }
 
-            // 4 thickness pills row
+            // 3 thickness bar buttons (2px / 4px / 7px)
             let th_w = 42.0f32;
             let th_h = 28.0f32;
-            let th_gap = 6.0f32;
-            let th_total = 4.0 * th_w + 3.0 * th_gap;
-            let th_x0 = px + (pop_w - th_total) * 0.5;
-            let th_y = py + 54.0;
+            let th_gap = 7.0f32;
+            let tx0 = px + 12.0;
+            let ty0 = py + 134.0;
             for i in 0..theme::ANNOTATION_THICKNESSES.len() {
                 self.swatch_rects.push((
                     UiHit::ThicknessSwatch(i),
-                    UiRect::new(th_x0 + i as f32 * (th_w + th_gap), th_y, th_w, th_h),
+                    UiRect::new(tx0 + i as f32 * (th_w + th_gap), ty0, th_w, th_h),
                 ));
             }
         } else {
@@ -533,48 +537,23 @@ impl OverlayState {
         let mx = s.x + s.w * 0.5;
         let my = s.y + s.h * 0.5;
 
-        // Generous 11px handle hit radius + 5.5px edge strip (matches v1.0.5 bugfix!)
         const R: f32 = 11.0;
         const EDGE: f32 = 5.5;
 
         let near = |px: f32, py: f32| (x - px).hypot(y - py) <= R;
-        if near(s.x, s.y) {
-            return DragMode::ResizeNW;
-        }
-        if near(s.right(), s.y) {
-            return DragMode::ResizeNE;
-        }
-        if near(s.right(), s.bottom()) {
-            return DragMode::ResizeSE;
-        }
-        if near(s.x, s.bottom()) {
-            return DragMode::ResizeSW;
-        }
-        if near(mx, s.y) {
-            return DragMode::ResizeN;
-        }
-        if near(mx, s.bottom()) {
-            return DragMode::ResizeS;
-        }
-        if near(s.x, my) {
-            return DragMode::ResizeW;
-        }
-        if near(s.right(), my) {
-            return DragMode::ResizeE;
-        }
+        if near(s.x, s.y) { return DragMode::ResizeNW; }
+        if near(s.right(), s.y) { return DragMode::ResizeNE; }
+        if near(s.right(), s.bottom()) { return DragMode::ResizeSE; }
+        if near(s.x, s.bottom()) { return DragMode::ResizeSW; }
+        if near(mx, s.y) { return DragMode::ResizeN; }
+        if near(mx, s.bottom()) { return DragMode::ResizeS; }
+        if near(s.x, my) { return DragMode::ResizeW; }
+        if near(s.right(), my) { return DragMode::ResizeE; }
 
-        if y >= s.y - EDGE && y <= s.y + EDGE && x >= s.x && x <= s.right() {
-            return DragMode::ResizeN;
-        }
-        if y >= s.bottom() - EDGE && y <= s.bottom() + EDGE && x >= s.x && x <= s.right() {
-            return DragMode::ResizeS;
-        }
-        if x >= s.x - EDGE && x <= s.x + EDGE && y >= s.y && y <= s.bottom() {
-            return DragMode::ResizeW;
-        }
-        if x >= s.right() - EDGE && x <= s.right() + EDGE && y >= s.y && y <= s.bottom() {
-            return DragMode::ResizeE;
-        }
+        if y >= s.y - EDGE && y <= s.y + EDGE && x >= s.x && x <= s.right() { return DragMode::ResizeN; }
+        if y >= s.bottom() - EDGE && y <= s.bottom() + EDGE && x >= s.x && x <= s.right() { return DragMode::ResizeS; }
+        if x >= s.x - EDGE && x <= s.x + EDGE && y >= s.y && y <= s.bottom() { return DragMode::ResizeW; }
+        if x >= s.right() - EDGE && x <= s.right() + EDGE && y >= s.y && y <= s.bottom() { return DragMode::ResizeE; }
 
         if s.contains(x, y) && self.active_tool == AnnotationTool::Select {
             return DragMode::Moving;
@@ -597,13 +576,7 @@ impl OverlayState {
                 DragMode::ResizeN | DragMode::ResizeS => IDC_SIZENS,
                 DragMode::ResizeE | DragMode::ResizeW => IDC_SIZEWE,
                 DragMode::Moving => IDC_SIZEALL,
-                _ => {
-                    if self.active_tool != AnnotationTool::Select && self.selection.contains(x, y) {
-                        IDC_CROSS
-                    } else {
-                        IDC_CROSS
-                    }
-                }
+                _ => IDC_CROSS,
             }
         };
         unsafe {
@@ -627,7 +600,9 @@ impl OverlayState {
             UiHit::ColorSwatch(i) => {
                 if let Some(&c) = theme::ANNOTATION_COLORS.get(i) {
                     self.active_color = c;
-                    if self.active_tool == AnnotationTool::Select || self.active_tool == AnnotationTool::Blur {
+                    if self.active_tool == AnnotationTool::Select
+                        || self.active_tool == AnnotationTool::Blur
+                    {
                         self.active_tool = AnnotationTool::Pen;
                     }
                 }
@@ -657,22 +632,71 @@ impl OverlayState {
                 }
                 self.recompute_layout();
             }
-            UiHit::Fullscreen => {
-                self.select_fullscreen();
-            }
-            UiHit::Save => {
-                self.finish_save(hwnd, false);
-            }
-            UiHit::Copy => {
-                self.finish_copy(hwnd);
-            }
-            UiHit::Record => {
-                self.finish_record(hwnd);
-            }
-            UiHit::Close => {
-                self.finish(hwnd, OverlayOutcome::Cancelled);
+            UiHit::Fullscreen => self.select_fullscreen(),
+            UiHit::Save => self.finish_save(hwnd, false),
+            UiHit::Copy => self.finish_copy(hwnd),
+            UiHit::Record => self.finish_record(hwnd),
+            UiHit::Close => self.finish(hwnd, OverlayOutcome::Cancelled),
+        }
+    }
+
+    fn draw_hint_banner(&self, rt: &ID2D1RenderTarget) {
+        // Exact v1.0.5 HintBanner: [SSR Logo 22x22] Выделите область мышью · [Ctrl+A] весь экран · [Esc] отмена
+        let hint_w = 468.0f32;
+        let hint_h = 42.0f32;
+        let hint = UiRect::new((self.width_dip - hint_w) * 0.5, 22.0, hint_w, hint_h);
+        draw_panel_surface(rt, hint, theme::RADIUS_PANEL, true);
+
+        let mut x = hint.x + 14.0;
+        let cy = hint.y + hint_h * 0.5;
+
+        // Brand Logo 22x22
+        if let Some(logo) = &self.logo_bitmap {
+            let lrc = D2D_RECT_F {
+                left: x,
+                top: cy - 11.0,
+                right: x + 22.0,
+                bottom: cy + 11.0,
+            };
+            unsafe {
+                rt.DrawBitmap(logo, Some(&lrc), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
         }
+        x += 32.0;
+
+        let t1 = "Выделите область мышью";
+        let (w1, _) = self.ctx.measure_text(t1, &self.ctx.font_12_semi);
+        draw_text(rt, &self.ctx, UiRect::new(x, hint.y, w1 + 4.0, hint_h), t1, &self.ctx.font_12_semi, theme::TEXT_PRIMARY, false, false);
+        x += w1 + 12.0;
+
+        // Dot
+        draw_dot(rt, x, cy, 1.5, theme::TEXT_MUTED);
+        x += 12.0;
+
+        // Keycap [Ctrl+A]
+        let k1 = UiRect::new(x, cy - 11.0, 54.0, 22.0);
+        fill_rounded_rect(rt, k1, 6.0, theme::CONTROL_BG);
+        stroke_rounded_rect(rt, k1, 6.0, theme::PANEL_BORDER, 1.0);
+        draw_text(rt, &self.ctx, k1, "Ctrl+A", &self.ctx.font_11, theme::TEXT_PRIMARY, true, false);
+        x += 61.0;
+
+        let t2 = "весь экран";
+        let (w2, _) = self.ctx.measure_text(t2, &self.ctx.font_12);
+        draw_text(rt, &self.ctx, UiRect::new(x, hint.y, w2 + 4.0, hint_h), t2, &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
+        x += w2 + 12.0;
+
+        // Dot
+        draw_dot(rt, x, cy, 1.5, theme::TEXT_MUTED);
+        x += 12.0;
+
+        // Keycap [Esc]
+        let k2 = UiRect::new(x, cy - 11.0, 34.0, 22.0);
+        fill_rounded_rect(rt, k2, 6.0, theme::CONTROL_BG);
+        stroke_rounded_rect(rt, k2, 6.0, theme::PANEL_BORDER, 1.0);
+        draw_text(rt, &self.ctx, k2, "Esc", &self.ctx.font_11, theme::TEXT_SECONDARY, true, false);
+        x += 41.0;
+
+        draw_text(rt, &self.ctx, UiRect::new(x, hint.y, 64.0, hint_h), "отмена", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
     }
 
     fn render(&mut self) {
@@ -680,7 +704,6 @@ impl OverlayState {
         unsafe {
             rt.BeginDraw();
 
-            // 1. Draw frozen desktop screenshot
             let full_rect = D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
@@ -695,65 +718,25 @@ impl OverlayState {
                 None,
             );
 
-            // 2. Draw dim scrim around selection (4 strips — avoids path clip overhead!)
+            // Dim veil (#88101114)
             if let Ok(scrim) = rt.CreateSolidColorBrush(&theme::OVERLAY_SCRIM, None) {
                 if !self.has_selection {
                     rt.FillRectangle(&full_rect, &scrim);
                 } else {
                     let s = self.selection;
-                    // Top
-                    rt.FillRectangle(
-                        &D2D_RECT_F { left: 0.0, top: 0.0, right: self.width_dip, bottom: s.y },
-                        &scrim,
-                    );
-                    // Bottom
-                    rt.FillRectangle(
-                        &D2D_RECT_F { left: 0.0, top: s.bottom(), right: self.width_dip, bottom: self.height_dip },
-                        &scrim,
-                    );
-                    // Left
-                    rt.FillRectangle(
-                        &D2D_RECT_F { left: 0.0, top: s.y, right: s.x, bottom: s.bottom() },
-                        &scrim,
-                    );
-                    // Right
-                    rt.FillRectangle(
-                        &D2D_RECT_F { left: s.right(), top: s.y, right: self.width_dip, bottom: s.bottom() },
-                        &scrim,
-                    );
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: self.width_dip, bottom: s.y }, &scrim);
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: s.bottom(), right: self.width_dip, bottom: self.height_dip }, &scrim);
+                    rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: s.y, right: s.x, bottom: s.bottom() }, &scrim);
+                    rt.FillRectangle(&D2D_RECT_F { left: s.right(), top: s.y, right: self.width_dip, bottom: s.bottom() }, &scrim);
                 }
             }
 
             if !self.has_selection {
-                // Top centered hint pill
-                let hint_w = 430.0f32;
-                let hint_h = 40.0f32;
-                let hint = UiRect::new((self.width_dip - hint_w) * 0.5, 22.0, hint_w, hint_h);
-                draw_panel_surface(&rt, hint, 12.0, true);
-                self.icons.draw(
-                    &rt,
-                    &self.ctx,
-                    IconName::Camera,
-                    hint.x + 14.0,
-                    hint.y + 12.0,
-                    16.0,
-                    theme::TEXT_SECONDARY,
-                    1.65,
-                );
-                draw_text(
-                    &rt,
-                    &self.ctx,
-                    UiRect::new(hint.x + 38.0, hint.y, hint.w - 48.0, hint.h),
-                    "Выделите область мышью  ·  Ctrl+A весь экран  ·  Esc отмена",
-                    &self.ctx.font_12_semi,
-                    theme::TEXT_PRIMARY,
-                    false,
-                    false,
-                );
+                self.draw_hint_banner(&rt);
             } else {
-                // 3. Draw live annotations clipped to selection
+                // Live annotations clipped to selection
                 let clip_rect = self.selection.to_d2d();
-                rt.PushAxisAlignedClip(&clip_rect, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                rt.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 for item in self.history.items() {
                     self.draw_annotation_preview(&rt, item);
                 }
@@ -762,11 +745,13 @@ impl OverlayState {
                 }
                 rt.PopAxisAlignedClip();
 
-                // 4. Crisp selection frame + 8 handles
+                // Crisp Silver-Ash Selection Border (#E2E6EE, 1.75px)
                 let s = self.selection;
-                if let Ok(border_brush) = rt.CreateSolidColorBrush(&theme::PRIMARY_CTA_BG, None) {
-                    rt.DrawRectangle(&s.to_d2d(), &border_brush, 1.5, None);
+                if let Ok(border_brush) = rt.CreateSolidColorBrush(&theme::SELECTION_BORDER, None) {
+                    rt.DrawRectangle(&s.to_d2d(), &border_brush, 1.75, None);
                 }
+
+                // 8 refined rounded-square handles (9x9, Radius=3, #F6F7F9 fill, #3D424F 1.5px stroke)
                 let mx = s.x + s.w * 0.5;
                 let my = s.y + s.h * 0.5;
                 let handles = [
@@ -779,43 +764,35 @@ impl OverlayState {
                     (s.x, s.bottom()),
                     (s.x, my),
                 ];
-                if let (Ok(fill_b), Ok(stroke_b)) = (
-                    rt.CreateSolidColorBrush(&theme::WHITE, None),
-                    rt.CreateSolidColorBrush(&theme::CANVAS_BG, None),
-                ) {
-                    for (hx, hy) in handles {
-                        let e = D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: hx, y: hy },
-                            radiusX: 4.5,
-                            radiusY: 4.5,
-                        };
-                        rt.FillEllipse(&e, &fill_b);
-                        rt.DrawEllipse(&e, &stroke_b, 1.5, None);
-                    }
+                for (hx, hy) in handles {
+                    let hr = UiRect::new(hx - 4.5, hy - 4.5, 9.0, 9.0);
+                    fill_rounded_rect(&rt, hr, 3.0, theme::PRIMARY_CTA_HOVER);
+                    stroke_rounded_rect(&rt, hr, 3.0, theme::PANEL_BORDER, 1.5);
                 }
 
-                // 5. Dimensions badge above selection
+                // Dimension badge (dot + monospace W × H, CornerRadius 8)
                 let reg_px = self.selection_to_px();
                 let dim_text = format!("{} × {}", reg_px.width, reg_px.height);
                 let (tw, _) = self.ctx.measure_text(&dim_text, &self.ctx.font_mono_12);
-                let bw = tw + 22.0;
+                let bw = tw + 30.0;
                 let bh = 26.0;
                 let bx = s.x.clamp(12.0, (self.width_dip - bw - 12.0).max(12.0));
                 let by = if s.y >= bh + 12.0 { s.y - bh - 8.0 } else { s.y + 8.0 };
                 let badge_rect = UiRect::new(bx, by, bw, bh);
-                draw_panel_surface(&rt, badge_rect, 8.0, false);
+                fill_rounded_rect(&rt, badge_rect, 8.0, theme::PANEL_BG);
+                stroke_rounded_rect(&rt, badge_rect, 8.0, theme::PANEL_BORDER, 1.0);
+                draw_dot(&rt, badge_rect.x + 11.5, badge_rect.y + bh * 0.5, 2.5, theme::ACCENT_PRIMARY_HOVER);
                 draw_text(
                     &rt,
                     &self.ctx,
-                    badge_rect,
+                    UiRect::new(badge_rect.x + 21.0, badge_rect.y, tw + 6.0, bh),
                     &dim_text,
                     &self.ctx.font_mono_12,
                     theme::TEXT_PRIMARY,
-                    true,
+                    false,
                     false,
                 );
 
-                // 6. Floating Tool Panel & Action Bar (hidden only while actively creating selection)
                 if self.drag_mode != DragMode::Creating {
                     self.draw_toolbars(&rt);
                 }
@@ -833,37 +810,73 @@ impl OverlayState {
             match item.tool {
                 AnnotationTool::Select => {}
                 AnnotationTool::Blur => {
+                    // Real pixelated mosaic sampled directly from the frozen screen buffer!
                     let b = item.bounds();
-                    let r = UiRect::new(b.x as f32, b.y as f32, b.width as f32, b.height as f32);
-                    if r.w >= 2.0 && r.h >= 2.0 {
-                        // Fast crisp mosaic preview matching final pixelation block grid
-                        fill_rounded_rect(rt, r, 2.0, theme::color_argb(0xCC1E2026));
-                        if let Ok(grid_b) = rt.CreateSolidColorBrush(&theme::color_argb(0x44FFFFFF), None) {
-                            let step = 12.0f32;
-                            let mut gx = r.x + step;
-                            while gx < r.right() {
-                                rt.DrawLine(
-                                    D2D_POINT_2F { x: gx, y: r.y },
-                                    D2D_POINT_2F { x: gx, y: r.bottom() },
-                                    &grid_b,
-                                    1.0,
-                                    None,
-                                );
-                                gx += step;
+                    let rx = b.x as f32;
+                    let ry = b.y as f32;
+                    let rw = b.width as f32;
+                    let rh = b.height as f32;
+                    if rw < 2.0 || rh < 2.0 {
+                        return;
+                    }
+                    let sx = self.screen.width as f32 / self.width_dip.max(1.0);
+                    let sy = self.screen.height as f32 / self.height_dip.max(1.0);
+                    let block = 12.0f32;
+                    let stride = (self.screen.width as usize) * 4;
+
+                    let mut by = ry;
+                    while by < ry + rh {
+                        let bh = block.min(ry + rh - by);
+                        let mut bx = rx;
+                        while bx < rx + rw {
+                            let bw = block.min(rx + rw - bx);
+                            let px0 = ((bx * sx) as i32).clamp(0, self.screen.width as i32 - 1) as usize;
+                            let py0 = ((by * sy) as i32).clamp(0, self.screen.height as i32 - 1) as usize;
+                            let px1 = (((bx + bw) * sx) as i32).clamp(px0 as i32 + 1, self.screen.width as i32) as usize;
+                            let py1 = (((by + bh) * sy) as i32).clamp(py0 as i32 + 1, self.screen.height as i32) as usize;
+
+                            let mut sb = 0u64;
+                            let mut sg = 0u64;
+                            let mut sr = 0u64;
+                            let mut cnt = 0u64;
+                            let step_x = ((px1 - px0) / 4).max(1);
+                            let step_y = ((py1 - py0) / 4).max(1);
+                            let mut py = py0;
+                            while py < py1 {
+                                let row = py * stride;
+                                let mut px = px0;
+                                while px < px1 {
+                                    let idx = row + px * 4;
+                                    sb += self.screen.pixels[idx] as u64;
+                                    sg += self.screen.pixels[idx + 1] as u64;
+                                    sr += self.screen.pixels[idx + 2] as u64;
+                                    cnt += 1;
+                                    px += step_x;
+                                }
+                                py += step_y;
                             }
-                            let mut gy = r.y + step;
-                            while gy < r.bottom() {
-                                rt.DrawLine(
-                                    D2D_POINT_2F { x: r.x, y: gy },
-                                    D2D_POINT_2F { x: r.right(), y: gy },
-                                    &grid_b,
-                                    1.0,
-                                    None,
-                                );
-                                gy += step;
+                            if cnt > 0 {
+                                let c = D2D1_COLOR_F {
+                                    r: (sr / cnt) as f32 / 255.0,
+                                    g: (sg / cnt) as f32 / 255.0,
+                                    b: (sb / cnt) as f32 / 255.0,
+                                    a: 1.0,
+                                };
+                                if let Ok(br) = rt.CreateSolidColorBrush(&c, None) {
+                                    rt.FillRectangle(
+                                        &D2D_RECT_F {
+                                            left: bx,
+                                            top: by,
+                                            right: bx + bw + 0.5,
+                                            bottom: by + bh + 0.5,
+                                        },
+                                        &br,
+                                    );
+                                }
                             }
+                            bx += block;
                         }
-                        stroke_rounded_rect(rt, r, 2.0, theme::PANEL_BORDER, 1.0);
+                        by += block;
                     }
                 }
                 AnnotationTool::Pen => {
@@ -941,25 +954,23 @@ impl OverlayState {
         draw_panel_surface(rt, self.tool_panel_rect, theme::RADIUS_PANEL, true);
         draw_panel_surface(rt, self.action_panel_rect, theme::RADIUS_PANEL, true);
 
-        // Divider inside tool panel (after Blur)
         if let Some(blur_btn) = self.buttons.get(4) {
             draw_divider_h(
                 rt,
-                self.tool_panel_rect.x + 10.0,
-                self.tool_panel_rect.right() - 10.0,
-                blur_btn.rect.bottom() + 6.0,
+                self.tool_panel_rect.x + 12.0,
+                self.tool_panel_rect.right() - 12.0,
+                blur_btn.rect.bottom() + 7.0,
             );
         }
 
-        // Dividers inside action bar (after Mic and after Copy)
         for idx in [10usize, 13usize] {
             if let Some(b) = self.buttons.get(idx) {
                 let dx = b.rect.right() + 8.5;
                 draw_divider_v(
                     rt,
                     dx,
-                    self.action_panel_rect.y + 10.0,
-                    self.action_panel_rect.bottom() - 10.0,
+                    self.action_panel_rect.y + 11.0,
+                    self.action_panel_rect.bottom() - 11.0,
                 );
             }
         }
@@ -973,19 +984,11 @@ impl OverlayState {
             let style = match b.hit {
                 UiHit::Tool(t) => {
                     align_left = true;
-                    if self.active_tool == t {
-                        ButtonStyle::ActivePill
-                    } else {
-                        ButtonStyle::Ghost
-                    }
+                    if self.active_tool == t { ButtonStyle::ActivePill } else { ButtonStyle::Ghost }
                 }
                 UiHit::ColorBtn => {
                     align_left = true;
-                    if self.color_popover_open {
-                        ButtonStyle::ActivePill
-                    } else {
-                        ButtonStyle::Ghost
-                    }
+                    if self.color_popover_open { ButtonStyle::ActivePill } else { ButtonStyle::Ghost }
                 }
                 UiHit::Undo => {
                     align_left = true;
@@ -999,45 +1002,21 @@ impl OverlayState {
                 }
                 UiHit::Record => ButtonStyle::RecordDanger,
                 UiHit::Sound => {
-                    if self.record_system_audio {
-                        ButtonStyle::AudioActive
-                    } else {
-                        ButtonStyle::AudioMuted
-                    }
+                    if self.record_system_audio { ButtonStyle::AudioActive } else { ButtonStyle::AudioMuted }
                 }
                 UiHit::Mic => {
-                    if self.record_microphone {
-                        ButtonStyle::AudioActive
-                    } else {
-                        ButtonStyle::AudioMuted
-                    }
+                    if self.record_microphone { ButtonStyle::AudioActive } else { ButtonStyle::AudioMuted }
                 }
-                UiHit::Copy => ButtonStyle::PrimarySatin,
+                // Matches overlay.png 1-to-1: Fullscreen, Save, Copy are all Ghost toolbar buttons!
+                UiHit::Fullscreen | UiHit::Save | UiHit::Copy => ButtonStyle::Ghost,
                 UiHit::Close => {
-                    if is_hov || is_prs {
-                        ButtonStyle::DangerSubtle
-                    } else {
-                        ButtonStyle::Ghost
-                    }
+                    if is_hov || is_prs { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost }
                 }
                 _ => ButtonStyle::Ghost,
             };
 
             if b.hit == UiHit::ColorBtn {
-                // Draw button background + custom color dot aligned with tool icons!
-                draw_button(
-                    rt,
-                    &self.ctx,
-                    &mut self.icons,
-                    b.rect,
-                    None,
-                    "",
-                    style,
-                    is_hov,
-                    is_prs,
-                    true,
-                    true,
-                );
+                draw_button(rt, &self.ctx, &mut self.icons, b.rect, None, "", style, is_hov, is_prs, true, true);
                 let cx = b.rect.x + 17.5;
                 let cy = b.rect.y + b.rect.h * 0.5;
                 let col = theme::color_from_rgba(self.active_color);
@@ -1046,13 +1025,16 @@ impl OverlayState {
                         rt.CreateSolidColorBrush(&col, None),
                         rt.CreateSolidColorBrush(&theme::TEXT_SECONDARY, None),
                     ) {
-                        let e = D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: 6.5,
-                            radiusY: 6.5,
-                        };
-                        rt.FillEllipse(&e, &fill);
-                        rt.DrawEllipse(&e, &ring, 1.4, None);
+                        rt.DrawEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 7.2, radiusY: 7.2 },
+                            &ring,
+                            1.4,
+                            None,
+                        );
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 4.8, radiusY: 4.8 },
+                            &fill,
+                        );
                     }
                 }
                 draw_text(
@@ -1066,98 +1048,100 @@ impl OverlayState {
                     false,
                 );
             } else {
-                draw_button(
-                    rt,
-                    &self.ctx,
-                    &mut self.icons,
-                    b.rect,
-                    b.icon,
-                    b.label,
-                    style,
-                    is_hov,
-                    is_prs,
-                    enabled,
-                    align_left,
-                );
+                draw_button(rt, &self.ctx, &mut self.icons, b.rect, b.icon, b.label, style, is_hov, is_prs, enabled, align_left);
             }
         }
 
-        // Color & Thickness Popover
+        // Color & Thickness Popover (exact SelectionOverlayWindow.xaml layout)
         if self.color_popover_open {
             draw_panel_surface(rt, self.popover_rect, theme::RADIUS_PANEL, true);
+            let px = self.popover_rect.x;
+            let py = self.popover_rect.y;
+            draw_text(
+                rt,
+                &self.ctx,
+                UiRect::new(px + 14.0, py + 11.0, 120.0, 16.0),
+                "ЦВЕТ ЛИНИИ",
+                &self.ctx.font_11,
+                theme::TEXT_MUTED,
+                false,
+                false,
+            );
+            draw_divider_h(rt, px + 12.0, self.popover_rect.right() - 12.0, py + 106.0);
+            draw_text(
+                rt,
+                &self.ctx,
+                UiRect::new(px + 14.0, py + 114.0, 120.0, 16.0),
+                "ТОЛЩИНА",
+                &self.ctx.font_11,
+                theme::TEXT_MUTED,
+                false,
+                false,
+            );
+
             for &(hit, r) in &self.swatch_rects {
                 let is_hov = self.hovered == Some(hit);
                 match hit {
                     UiHit::ColorSwatch(i) => {
                         let c = theme::ANNOTATION_COLORS[i];
                         let selected = c == self.active_color;
+                        if selected || is_hov {
+                            fill_rounded_rect(rt, r, 8.0, if selected { theme::ACTIVE_PILL_BG } else { theme::HOVER_BG });
+                            if selected {
+                                stroke_rounded_rect(rt, r, 8.0, theme::FOCUS_BORDER, 1.0);
+                            }
+                        }
                         let cx = r.x + r.w * 0.5;
                         let cy = r.y + r.h * 0.5;
                         unsafe {
-                            if selected || is_hov {
-                                let ring_col = if selected { theme::WHITE } else { theme::FOCUS_BORDER };
-                                if let Ok(ring) = rt.CreateSolidColorBrush(&ring_col, None) {
-                                    rt.DrawEllipse(
-                                        &D2D1_ELLIPSE {
-                                            point: D2D_POINT_2F { x: cx, y: cy },
-                                            radiusX: 10.5,
-                                            radiusY: 10.5,
-                                        },
-                                        &ring,
-                                        1.8,
-                                        None,
-                                    );
-                                }
-                            }
-                            if let Ok(fill) = rt.CreateSolidColorBrush(&theme::color_from_rgba(c), None) {
-                                rt.FillEllipse(
-                                    &D2D1_ELLIPSE {
-                                        point: D2D_POINT_2F { x: cx, y: cy },
-                                        radiusX: 7.5,
-                                        radiusY: 7.5,
-                                    },
-                                    &fill,
-                                );
+                            if let (Ok(fill), Ok(ring)) = (
+                                rt.CreateSolidColorBrush(&theme::color_from_rgba(c), None),
+                                rt.CreateSolidColorBrush(&theme::color_argb(0x66FFFFFF), None),
+                            ) {
+                                let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 8.5, radiusY: 8.5 };
+                                rt.FillEllipse(&e, &fill);
+                                rt.DrawEllipse(&e, &ring, 1.0, None);
                             }
                         }
                     }
                     UiHit::ThicknessSwatch(i) => {
-                        let th = theme::ANNOTATION_THICKNESSES[i];
-                        let selected = (th - self.active_thickness).abs() < 0.2;
+                        let th = theme::ANNOTATION_THICKNESSES[i] as f32;
+                        let selected = (th as f64 - self.active_thickness).abs() < 0.2;
                         let bg = if selected {
                             theme::ACTIVE_PILL_BG
                         } else if is_hov {
                             theme::HOVER_BG
                         } else {
-                            theme::CONTROL_BG
+                            theme::TRANSPARENT
                         };
-                        let border = if selected {
-                            theme::FOCUS_BORDER
-                        } else {
-                            theme::HAIRLINE_BORDER
-                        };
-                        fill_rounded_rect(rt, r, 7.0, bg);
-                        stroke_rounded_rect(rt, r, 7.0, border, 1.0);
-                        let dot_r = (th as f32 * 0.65).clamp(2.0, 6.0);
-                        unsafe {
-                            if let Ok(dot) = rt.CreateSolidColorBrush(&theme::TEXT_PRIMARY, None) {
-                                rt.FillEllipse(
-                                    &D2D1_ELLIPSE {
-                                        point: D2D_POINT_2F {
-                                            x: r.x + r.w * 0.5,
-                                            y: r.y + r.h * 0.5,
-                                        },
-                                        radiusX: dot_r,
-                                        radiusY: dot_r,
-                                    },
-                                    &dot,
-                                );
-                            }
+                        if bg.a > 0.01 {
+                            fill_rounded_rect(rt, r, 8.0, bg);
                         }
+                        if selected {
+                            stroke_rounded_rect(rt, r, 8.0, theme::FOCUS_BORDER, 1.0);
+                        }
+                        // Exact horizontal thickness bars (16x2, 16x4, 16x7)
+                        let bar = UiRect::new(r.x + (r.w - 16.0) * 0.5, r.y + (r.h - th) * 0.5, 16.0, th);
+                        fill_rounded_rect(rt, bar, th * 0.5, theme::TEXT_PRIMARY);
                     }
                     _ => {}
                 }
             }
+        }
+    }
+}
+
+fn draw_dot(rt: &ID2D1RenderTarget, cx: f32, cy: f32, r: f32, color: D2D1_COLOR_F) {
+    unsafe {
+        if let Ok(b) = rt.CreateSolidColorBrush(&color, None) {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &b,
+            );
         }
     }
 }
@@ -1185,6 +1169,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             WM_KEYDOWN => {
                 let vk = wparam.0 as u16;
                 let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 if vk == VK_ESCAPE.0 {
                     st.finish(hwnd, OverlayOutcome::Cancelled);
                     return LRESULT(0);
@@ -1196,7 +1181,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                     st.finish_copy(hwnd);
                     return LRESULT(0);
                 } else if ctrl && vk == b'S' as u16 {
-                    st.finish_save(hwnd, st.quick_save_on_ctrl_s);
+                    // Ctrl+Shift+S always opens Save As dialog; Ctrl+S follows QuickSave setting
+                    let quick = if shift { false } else { st.quick_save_on_ctrl_s };
+                    st.finish_save(hwnd, quick);
                     return LRESULT(0);
                 } else if ctrl && vk == b'Z' as u16 {
                     st.history.undo();
@@ -1206,7 +1193,24 @@ unsafe extern "system" fn overlay_wnd_proc(
                     st.history.redo();
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
-                } else if vk == VK_DELETE.0 {
+                } else if !ctrl && st.has_selection {
+                    let tool_opt = match vk {
+                        x if x == b'V' as u16 => Some(AnnotationTool::Select),
+                        x if x == b'P' as u16 => Some(AnnotationTool::Pen),
+                        x if x == b'L' as u16 => Some(AnnotationTool::Line),
+                        x if x == b'A' as u16 => Some(AnnotationTool::Arrow),
+                        x if x == b'B' as u16 => Some(AnnotationTool::Blur),
+                        _ => None,
+                    };
+                    if let Some(t) = tool_opt {
+                        st.active_tool = t;
+                        st.color_popover_open = false;
+                        st.recompute_layout();
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                }
+                if vk == VK_DELETE.0 {
                     st.has_selection = false;
                     st.history.clear();
                     st.color_popover_open = false;
@@ -1235,11 +1239,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
-
                 if st.is_point_on_any_panel(x, y) {
                     return LRESULT(0);
                 }
-
                 if st.color_popover_open {
                     st.color_popover_open = false;
                     st.recompute_layout();
@@ -1273,10 +1275,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                 return LRESULT(0);
             }
             WM_MOUSEMOVE => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi)
-                    .clamp(0.0, st.width_dip);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi)
-                    .clamp(0.0, st.height_dip);
+                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi).clamp(0.0, st.width_dip);
+                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi).clamp(0.0, st.height_dip);
                 st.last_mouse = (x, y);
 
                 match st.drag_mode {
@@ -1290,12 +1290,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                     }
                     DragMode::Creating => {
                         let (ax, ay) = st.drag_anchor;
-                        st.selection = UiRect::new(
-                            ax.min(x),
-                            ay.min(y),
-                            (x - ax).abs(),
-                            (y - ay).abs(),
-                        );
+                        st.selection = UiRect::new(ax.min(x), ay.min(y), (x - ax).abs(), (y - ay).abs());
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                     DragMode::Moving => {
@@ -1326,32 +1321,16 @@ unsafe extern "system" fn overlay_wnd_proc(
                     }
                     mode => {
                         let s = st.drag_start_sel;
-                        let mut l = s.x;
-                        let mut t = s.y;
-                        let mut r = s.right();
-                        let mut b = s.bottom();
+                        let (mut l, mut t, mut r, mut b) = (s.x, s.y, s.right(), s.bottom());
                         const MIN_SZ: f32 = 16.0;
-
                         match mode {
-                            DragMode::ResizeNW => {
-                                l = x.min(r - MIN_SZ);
-                                t = y.min(b - MIN_SZ);
-                            }
+                            DragMode::ResizeNW => { l = x.min(r - MIN_SZ); t = y.min(b - MIN_SZ); }
                             DragMode::ResizeN => t = y.min(b - MIN_SZ),
-                            DragMode::ResizeNE => {
-                                r = x.max(l + MIN_SZ);
-                                t = y.min(b - MIN_SZ);
-                            }
+                            DragMode::ResizeNE => { r = x.max(l + MIN_SZ); t = y.min(b - MIN_SZ); }
                             DragMode::ResizeE => r = x.max(l + MIN_SZ),
-                            DragMode::ResizeSE => {
-                                r = x.max(l + MIN_SZ);
-                                b = y.max(t + MIN_SZ);
-                            }
+                            DragMode::ResizeSE => { r = x.max(l + MIN_SZ); b = y.max(t + MIN_SZ); }
                             DragMode::ResizeS => b = y.max(t + MIN_SZ),
-                            DragMode::ResizeSW => {
-                                l = x.min(r - MIN_SZ);
-                                b = y.max(t + MIN_SZ);
-                            }
+                            DragMode::ResizeSW => { l = x.min(r - MIN_SZ); b = y.max(t + MIN_SZ); }
                             DragMode::ResizeW => l = x.min(r - MIN_SZ),
                             _ => {}
                         }
@@ -1405,9 +1384,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 st.closed = true;
                 return LRESULT(0);
             }
-            WM_NCDESTROY => {
-                return LRESULT(0);
-            }
+            WM_NCDESTROY => return LRESULT(0),
             _ => {}
         }
     }

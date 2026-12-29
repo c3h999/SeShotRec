@@ -1,9 +1,16 @@
-//! Native Studio Graphite Settings Window rendered via Direct2D + DirectWrite.
-//! Supports folders, image format, video FPS/quality/encoder, WASAPI microphone selector,
-//! live hotkey capture, autostart/admin/notifications toggles, manual update check, and uninstall.
+//! Native Studio Graphite Settings Window matching SeShotRec v1.0.5 (`SettingsWindow.xaml` & `settings.png`) 1-to-1:
+//! - Brand Header (`CardBg`) with SSR logo, `SeShotRec` bold title, version pill, subtitle
+//! - 5 cards (`Сохранение`, `Видеозапись (MP4 / H.264)`, `Аудио (WASAPI)`, `Горячие клавиши`, `Система`)
+//!   with 30x30 icon badges, interactive ComboBox dropdown popups, two-line Satin Silver switches,
+//!   FFmpeg path picker + full-width status pill, hotkey capture with Backspace clear, updates & uninstall
+//! - Sticky Bottom Footer (`CardBg`) with `Отмена` and Satin Silver `✓ Сохранить`
 
-use crate::dialogs::{show_confirm_uninstall_dialog, show_update_available_dialog, UpdateDialogOutcome};
-use crate::platform::{is_running_as_administrator, primary_work_area};
+use crate::dialogs::{
+    show_confirm_uninstall_dialog, show_update_available_dialog, UpdateDialogOutcome,
+};
+use crate::platform::{
+    is_running_as_administrator, pick_ffmpeg_exe_dialog, primary_work_area,
+};
 use crate::recorder::resolve_ffmpeg_path;
 use crate::wasapi::{enumerate_microphones, AudioDeviceInfo};
 use ssr_core::hotkeys::{format_hotkey, is_modifier_vk, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
@@ -13,8 +20,9 @@ use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_badge, draw_button, draw_card, draw_divider_h, draw_text, draw_text_field,
-    draw_toggle_switch, fill_rounded_rect, ButtonStyle, UiRect,
+    draw_button, draw_card, draw_combobox, draw_divider_h, draw_icon_badge, draw_panel_surface,
+    draw_status_pill, draw_text, draw_text_field, draw_toggle_switch, fill_rounded_rect,
+    stroke_rounded_rect, ButtonStyle, UiRect,
 };
 use ssr_ui::win32_window::{
     apply_dark_titlebar, dip_to_px, module_handle, pick_folder_dialog, px_to_dip,
@@ -32,15 +40,14 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetWindowLongPtrW, PostMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, MSG,
-    SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowLongPtrW, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_SYSKEYDOWN, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
@@ -56,32 +63,38 @@ pub enum SettingsOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComboKind {
+    ImageFormat,
+    Fps,
+    Quality,
+    Encoder,
+    Microphone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HitId {
     BrowseScreenshots,
     BrowseVideos,
-    FormatPng,
-    FormatJpg,
+    Combo(ComboKind),
+    DropdownItem(ComboKind, usize),
     ToggleQuickSave,
-    Fps30,
-    Fps60,
-    QualHigh,
-    QualMedium,
-    QualCompact,
-    EncAuto,
-    EncCpu,
     ToggleCursor,
+    BrowseFfmpeg,
     ToggleSysAudio,
     ToggleMic,
-    CycleMicDevice,
-    ResetFfmpeg,
     Hotkey(usize),
+    ToggleNotifications,
     ToggleAutostart,
     ToggleAdmin,
-    ToggleNotifications,
     CheckUpdates,
     UninstallApp,
     Cancel,
     Save,
+}
+
+struct OpenDropdown {
+    kind: ComboKind,
+    anchor: UiRect,
 }
 
 struct SettingsState {
@@ -96,18 +109,19 @@ struct SettingsState {
     draft: AppSettings,
     mics: Vec<AudioDeviceInfo>,
     is_admin_now: bool,
-    ffmpeg_found: bool,
+    ffmpeg_resolved: Option<String>,
 
     scroll_y: f32,
     max_scroll: f32,
     capturing_hotkey: Option<usize>,
+    open_dropdown: Option<OpenDropdown>,
 
     checking_updates: bool,
     update_status: String,
     update_status_ok: bool,
     update_check_slot: Arc<Mutex<Option<UpdateCheckResult>>>,
 
-    // Hitboxes rebuilt each render
+    dropdown_hits: Vec<(HitId, UiRect)>,
     scroll_hits: Vec<(HitId, UiRect)>,
     fixed_hits: Vec<(HitId, UiRect)>,
     hovered: Option<HitId>,
@@ -122,8 +136,8 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         return SettingsOutcome::Cancelled;
     };
 
-    let w_dip = 620.0f32;
-    let h_dip = 680.0f32;
+    let w_dip = 640.0f32;
+    let h_dip = 710.0f32;
     let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     let ex_style = WS_EX_APPWINDOW;
 
@@ -139,8 +153,8 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
             style,
             0,
             0,
-            640,
-            720,
+            660,
+            750,
             None,
             None,
             module_handle(),
@@ -183,7 +197,8 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         .and_then(|(w, h, px)| create_bitmap_from_bgra(&base_rt, w, h, &px).ok());
 
     let mics = enumerate_microphones();
-    let ffmpeg_found = resolve_ffmpeg_path(&current.ffmpeg_path).is_some();
+    let ffmpeg_resolved =
+        resolve_ffmpeg_path(&current.ffmpeg_path).map(|p| p.to_string_lossy().into_owned());
 
     let mut state = Box::new(SettingsState {
         ctx,
@@ -196,14 +211,16 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         draft: current.clone(),
         mics,
         is_admin_now: is_running_as_administrator(),
-        ffmpeg_found,
+        ffmpeg_resolved,
         scroll_y: 0.0,
-        max_scroll: 480.0,
+        max_scroll: 900.0,
         capturing_hotkey: None,
+        open_dropdown: None,
         checking_updates: false,
-        update_status: String::new(),
+        update_status: "Проверка новых релизов на GitHub".to_string(),
         update_status_ok: true,
         update_check_slot: Arc::new(Mutex::new(None)),
+        dropdown_hits: Vec::new(),
         scroll_hits: Vec::new(),
         fixed_hits: Vec::new(),
         hovered: None,
@@ -232,13 +249,111 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
 
 impl SettingsState {
     fn header_h(&self) -> f32 {
-        68.0
+        76.0
     }
     fn footer_h(&self) -> f32 {
-        64.0
+        62.0
+    }
+
+    fn combo_items(&self, kind: ComboKind) -> Vec<String> {
+        match kind {
+            ComboKind::ImageFormat => vec![
+                "PNG (без потерь)".to_string(),
+                "JPEG (компактный)".to_string(),
+            ],
+            ComboKind::Fps => vec!["30 FPS".to_string(), "60 FPS".to_string()],
+            ComboKind::Quality => vec![
+                "Высокое (CRF 19)".to_string(),
+                "Среднее (CRF 24)".to_string(),
+                "Компактное (CRF 29)".to_string(),
+            ],
+            ComboKind::Encoder => vec![
+                "Авто (GPU NVENC/QSV/AMF → CPU)".to_string(),
+                "Только CPU (libx264)".to_string(),
+            ],
+            ComboKind::Microphone => {
+                let mut v = vec!["По умолчанию (Windows)".to_string()];
+                for m in &self.mics {
+                    v.push(m.name.clone());
+                }
+                v
+            }
+        }
+    }
+
+    fn combo_selected_idx(&self, kind: ComboKind) -> usize {
+        match kind {
+            ComboKind::ImageFormat => {
+                if self.draft.image_format.eq_ignore_ascii_case("jpg") { 1 } else { 0 }
+            }
+            ComboKind::Fps => {
+                if self.draft.video_fps >= 60 { 1 } else { 0 }
+            }
+            ComboKind::Quality => match self.draft.video_quality {
+                VideoQualityPreset::High => 0,
+                VideoQualityPreset::Medium => 1,
+                VideoQualityPreset::Compact => 2,
+            },
+            ComboKind::Encoder => match self.draft.encoder_preference {
+                EncoderPreference::Auto => 0,
+                EncoderPreference::CpuX264 => 1,
+            },
+            ComboKind::Microphone => {
+                if self.draft.microphone_device_id.trim().is_empty() {
+                    0
+                } else {
+                    self.mics
+                        .iter()
+                        .position(|m| m.id == self.draft.microphone_device_id)
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                }
+            }
+        }
+    }
+
+    fn select_combo_item(&mut self, kind: ComboKind, idx: usize) {
+        match kind {
+            ComboKind::ImageFormat => {
+                self.draft.image_format = if idx == 1 { "jpg".to_string() } else { "png".to_string() };
+            }
+            ComboKind::Fps => {
+                self.draft.video_fps = if idx == 1 { 60 } else { 30 };
+            }
+            ComboKind::Quality => {
+                self.draft.video_quality = match idx {
+                    1 => VideoQualityPreset::Medium,
+                    2 => VideoQualityPreset::Compact,
+                    _ => VideoQualityPreset::High,
+                };
+            }
+            ComboKind::Encoder => {
+                self.draft.encoder_preference = if idx == 1 {
+                    EncoderPreference::CpuX264
+                } else {
+                    EncoderPreference::Auto
+                };
+            }
+            ComboKind::Microphone => {
+                if idx == 0 {
+                    self.draft.microphone_device_id.clear();
+                } else if let Some(m) = self.mics.get(idx - 1) {
+                    self.draft.microphone_device_id = m.id.clone();
+                }
+            }
+        }
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<HitId> {
+        // Dropdown popup always has top Z-order priority
+        if self.open_dropdown.is_some() {
+            for &(id, r) in &self.dropdown_hits {
+                if r.contains(x, y) {
+                    return Some(id);
+                }
+            }
+            return None;
+        }
         for &(id, r) in &self.fixed_hits {
             if r.contains(x, y) {
                 return Some(id);
@@ -252,18 +367,6 @@ impl SettingsState {
             }
         }
         None
-    }
-
-    fn current_mic_label(&self) -> String {
-        if self.draft.microphone_device_id.trim().is_empty() {
-            return "Микрофон по умолчанию (Windows)".to_string();
-        }
-        for m in &self.mics {
-            if m.id == self.draft.microphone_device_id {
-                return m.name.clone();
-            }
-        }
-        "Микрофон по умолчанию (Windows)".to_string()
     }
 
     fn hotkey_ref(&self, idx: usize) -> &str {
@@ -289,6 +392,17 @@ impl SettingsState {
     fn handle_click(&mut self, hwnd: HWND, id: HitId) {
         self.capturing_hotkey = None;
         match id {
+            HitId::DropdownItem(kind, idx) => {
+                self.select_combo_item(kind, idx);
+                self.open_dropdown = None;
+            }
+            HitId::Combo(kind) => {
+                if self.open_dropdown.as_ref().map(|d| d.kind) == Some(kind) {
+                    self.open_dropdown = None;
+                } else if let Some(&(_, anchor)) = self.scroll_hits.iter().find(|(h, _)| *h == HitId::Combo(kind)) {
+                    self.open_dropdown = Some(OpenDropdown { kind, anchor });
+                }
+            }
             HitId::BrowseScreenshots => {
                 if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку для скриншотов") {
                     self.draft.screenshots_folder = dir.to_string_lossy().into_owned();
@@ -299,44 +413,21 @@ impl SettingsState {
                     self.draft.videos_folder = dir.to_string_lossy().into_owned();
                 }
             }
-            HitId::FormatPng => self.draft.image_format = "png".to_string(),
-            HitId::FormatJpg => self.draft.image_format = "jpg".to_string(),
+            HitId::BrowseFfmpeg => {
+                if let Some(path) = pick_ffmpeg_exe_dialog(hwnd) {
+                    self.draft.ffmpeg_path = path.to_string_lossy().into_owned();
+                    self.ffmpeg_resolved = resolve_ffmpeg_path(&self.draft.ffmpeg_path)
+                        .map(|p| p.to_string_lossy().into_owned());
+                }
+            }
             HitId::ToggleQuickSave => self.draft.quick_save_on_ctrl_s = !self.draft.quick_save_on_ctrl_s,
-            HitId::Fps30 => self.draft.video_fps = 30,
-            HitId::Fps60 => self.draft.video_fps = 60,
-            HitId::QualHigh => self.draft.video_quality = VideoQualityPreset::High,
-            HitId::QualMedium => self.draft.video_quality = VideoQualityPreset::Medium,
-            HitId::QualCompact => self.draft.video_quality = VideoQualityPreset::Compact,
-            HitId::EncAuto => self.draft.encoder_preference = EncoderPreference::Auto,
-            HitId::EncCpu => self.draft.encoder_preference = EncoderPreference::CpuX264,
             HitId::ToggleCursor => self.draft.show_cursor_in_video = !self.draft.show_cursor_in_video,
             HitId::ToggleSysAudio => self.draft.record_system_audio = !self.draft.record_system_audio,
             HitId::ToggleMic => self.draft.record_microphone = !self.draft.record_microphone,
-            HitId::CycleMicDevice => {
-                if self.mics.is_empty() {
-                    self.draft.microphone_device_id.clear();
-                } else if self.draft.microphone_device_id.is_empty() {
-                    self.draft.microphone_device_id = self.mics[0].id.clone();
-                } else if let Some(pos) = self.mics.iter().position(|m| m.id == self.draft.microphone_device_id) {
-                    if pos + 1 < self.mics.len() {
-                        self.draft.microphone_device_id = self.mics[pos + 1].id.clone();
-                    } else {
-                        self.draft.microphone_device_id.clear();
-                    }
-                } else {
-                    self.draft.microphone_device_id.clear();
-                }
-            }
-            HitId::ResetFfmpeg => {
-                self.draft.ffmpeg_path.clear();
-                self.ffmpeg_found = resolve_ffmpeg_path("").is_some();
-            }
-            HitId::Hotkey(idx) => {
-                self.capturing_hotkey = Some(idx);
-            }
+            HitId::Hotkey(idx) => self.capturing_hotkey = Some(idx),
+            HitId::ToggleNotifications => self.draft.show_notifications = !self.draft.show_notifications,
             HitId::ToggleAutostart => self.draft.autostart_with_windows = !self.draft.autostart_with_windows,
             HitId::ToggleAdmin => self.draft.run_as_administrator = !self.draft.run_as_administrator,
-            HitId::ToggleNotifications => self.draft.show_notifications = !self.draft.show_notifications,
             HitId::CheckUpdates => {
                 if !self.checking_updates {
                     self.checking_updates = true;
@@ -386,6 +477,7 @@ impl SettingsState {
     fn render(&mut self) {
         self.scroll_hits.clear();
         self.fixed_hits.clear();
+        self.dropdown_hits.clear();
 
         let rt: ID2D1RenderTarget = self.rt.clone().into();
         let header_h = self.header_h();
@@ -396,39 +488,46 @@ impl SettingsState {
             rt.BeginDraw();
             rt.Clear(Some(&theme::CANVAS_BG));
 
-            // ---- Header ----
+            // ---- Brand Header (`CardBg`, matching settings.png 1-to-1) ----
+            fill_rounded_rect(&rt, UiRect::new(0.0, 0.0, self.w_dip, header_h), 0.0, theme::CARD_BG);
             if let Some(bmp) = &self.logo {
                 let rc = D2D_RECT_F {
-                    left: 20.0,
-                    top: 14.0,
-                    right: 54.0,
-                    bottom: 48.0,
+                    left: 22.0,
+                    top: 17.0,
+                    right: 64.0,
+                    bottom: 59.0,
                 };
                 rt.DrawBitmap(bmp, Some(&rc), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
             draw_text(
                 &rt,
                 &self.ctx,
-                UiRect::new(66.0, 12.0, 260.0, 24.0),
-                "Настройки SeShotRec",
-                &self.ctx.font_14_semi,
+                UiRect::new(78.0, 15.0, 112.0, 24.0),
+                "SeShotRec",
+                &self.ctx.font_18_bold,
                 theme::TEXT_PRIMARY,
                 false,
                 false,
             );
+            let ver_tag = SemVer::current().display_tag();
+            let v_badge = UiRect::new(186.0, 18.0, 56.0, 21.0);
+            fill_rounded_rect(&rt, v_badge, 6.0, theme::CONTROL_BG);
+            stroke_rounded_rect(&rt, v_badge, 6.0, theme::PANEL_BORDER, 1.0);
+            draw_text(&rt, &self.ctx, v_badge, &ver_tag, &self.ctx.font_11, theme::TEXT_SECONDARY, true, false);
+
             draw_text(
                 &rt,
                 &self.ctx,
-                UiRect::new(66.0, 34.0, 320.0, 18.0),
-                &format!("Studio Graphite · Rust Native {}", SemVer::current().display_tag()),
-                &self.ctx.font_11,
+                UiRect::new(78.0, 42.0, 420.0, 18.0),
+                "Настройки скриншотов, видеозаписи и горячих клавиш",
+                &self.ctx.font_12,
                 theme::TEXT_MUTED,
                 false,
                 false,
             );
             draw_divider_h(&rt, 0.0, self.w_dip, header_h - 0.5);
 
-            // ---- Scrollable Body ----
+            // ---- Scrollable Cards ----
             let clip = D2D_RECT_F {
                 left: 0.0,
                 top: header_h,
@@ -437,192 +536,307 @@ impl SettingsState {
             };
             rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            let card_x = 20.0f32;
-            let card_w = self.w_dip - 40.0;
-            let mut y = header_h + 16.0 - self.scroll_y;
+            let card_x = 22.0f32;
+            let card_w = self.w_dip - 44.0;
+            let inner_x = card_x + 18.0;
+            let inner_w = card_w - 36.0;
+            let mut y = header_h + 18.0 - self.scroll_y;
             let content_start = y;
 
-            // CARD 1: Папки и скриншоты
-            let c1_h = 204.0f32;
+            // 1. Сохранение
+            let c1_h = 304.0f32;
             draw_card(&rt, UiRect::new(card_x, y, card_w, c1_h));
-            draw_section_header(&rt, &self.ctx, &mut self.icons, card_x + 16.0, y + 14.0, IconName::MediaImageFolder, "Папки и скриншоты");
+            draw_card_header(
+                &rt, &self.ctx, &mut self.icons, inner_x, y + 16.0,
+                IconName::Folder, theme::CONTROL_BG, theme::PANEL_BORDER, theme::TEXT_PRIMARY,
+                "Сохранение",
+            );
+            let mut ry = y + 58.0;
+            draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, 240.0, 18.0), "Папка для скриншотов", &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
+            ry += 24.0;
+            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.screenshots_folder.clone(), Some(IconName::Folder), "Обзор…", HitId::BrowseScreenshots);
+            ry += 46.0;
 
-            let mut ry = y + 44.0;
-            self.draw_folder_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Скриншоты", &self.draft.screenshots_folder.clone(), HitId::BrowseScreenshots);
-            ry += 40.0;
-            self.draw_folder_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Видео", &self.draft.videos_folder.clone(), HitId::BrowseVideos);
-            ry += 42.0;
+            draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, 240.0, 18.0), "Папка для видео", &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
+            ry += 24.0;
+            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.videos_folder.clone(), Some(IconName::Folder), "Обзор…", HitId::BrowseVideos);
+            ry += 48.0;
 
-            // Format PNG / JPG
-            draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 200.0, 30.0), "Формат скриншота", &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-            let is_jpg = self.draft.image_format.eq_ignore_ascii_case("jpg");
-            self.draw_seg(&rt, UiRect::new(card_x + card_w - 16.0 - 148.0, ry, 70.0, 30.0), "PNG", !is_jpg, HitId::FormatPng);
-            self.draw_seg(&rt, UiRect::new(card_x + card_w - 16.0 - 72.0, ry, 72.0, 30.0), "JPG", is_jpg, HitId::FormatJpg);
-            ry += 38.0;
+            self.draw_combo_row(&rt, inner_x, ry, inner_w, "Формат скриншота", ComboKind::ImageFormat);
+            ry += 48.0;
 
-            self.draw_toggle_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Быстро сохранять по Ctrl+S без диалога", self.draft.quick_save_on_ctrl_s, HitId::ToggleQuickSave);
-            y += c1_h + 14.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Быстрое сохранение по Ctrl+S",
+                "Сохраняет сразу в папку без диалога (Ctrl+Shift+S — «Сохранить как»)",
+                self.draft.quick_save_on_ctrl_s,
+                HitId::ToggleQuickSave,
+                false,
+            );
+            y += c1_h + 16.0;
 
-            // CARD 2: Запись видео и звука
-            let c2_h = 312.0f32;
+            // 2. Видеозапись (MP4 / H.264)
+            let c2_h = 374.0f32;
             draw_card(&rt, UiRect::new(card_x, y, card_w, c2_h));
-            draw_section_header(&rt, &self.ctx, &mut self.icons, card_x + 16.0, y + 14.0, IconName::VideoCamera, "Запись видео и звука");
+            draw_card_header(
+                &rt, &self.ctx, &mut self.icons, inner_x, y + 16.0,
+                IconName::VideoCamera, theme::RECORD_SUBTLE_BG, theme::RECORD_SUBTLE_BORDER, theme::RECORD_TEXT,
+                "Видеозапись (MP4 / H.264)",
+            );
+            let mut ry = y + 60.0;
+            self.draw_combo_row(&rt, inner_x, ry, inner_w, "Частота кадров", ComboKind::Fps);
+            ry += 44.0;
+            self.draw_combo_row(&rt, inner_x, ry, inner_w, "Качество видео", ComboKind::Quality);
+            ry += 44.0;
+            self.draw_combo_row(&rt, inner_x, ry, inner_w, "Кодировщик", ComboKind::Encoder);
+            ry += 50.0;
 
-            let mut ry = y + 46.0;
-            draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 200.0, 30.0), "Частота кадров", &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-            self.draw_seg(&rt, UiRect::new(card_x + card_w - 16.0 - 156.0, ry, 74.0, 30.0), "30 FPS", self.draft.video_fps < 60, HitId::Fps30);
-            self.draw_seg(&rt, UiRect::new(card_x + card_w - 16.0 - 76.0, ry, 76.0, 30.0), "60 FPS", self.draft.video_fps >= 60, HitId::Fps60);
-            ry += 38.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Показывать курсор мыши",
+                "Отображать указатель мыши на записанном видео",
+                self.draft.show_cursor_in_video,
+                HitId::ToggleCursor,
+                false,
+            );
+            ry += 54.0;
 
-            draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 180.0, 30.0), "Качество видео", &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-            let qx = card_x + card_w - 16.0 - 278.0;
-            self.draw_seg(&rt, UiRect::new(qx, ry, 86.0, 30.0), "Высокое", self.draft.video_quality == VideoQualityPreset::High, HitId::QualHigh);
-            self.draw_seg(&rt, UiRect::new(qx + 92.0, ry, 86.0, 30.0), "Среднее", self.draft.video_quality == VideoQualityPreset::Medium, HitId::QualMedium);
-            self.draw_seg(&rt, UiRect::new(qx + 184.0, ry, 94.0, 30.0), "Компактное", self.draft.video_quality == VideoQualityPreset::Compact, HitId::QualCompact);
-            ry += 38.0;
+            draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w, 18.0), "Путь к FFmpeg (необязательно — определяется автоматически)", &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
+            ry += 24.0;
+            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.ffmpeg_path.clone(), None, "Указать…", HitId::BrowseFfmpeg);
+            ry += 44.0;
 
-            draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 180.0, 30.0), "Кодировщик", &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-            self.draw_seg(&rt, UiRect::new(card_x + card_w - 16.0 - 216.0, ry, 110.0, 30.0), "Авто (GPU)", self.draft.encoder_preference == EncoderPreference::Auto, HitId::EncAuto);
-            self.draw_seg(&rt, UiRect::new(card_x + card_w - 16.0 - 100.0, ry, 100.0, 30.0), "CPU (x264)", self.draft.encoder_preference == EncoderPreference::CpuX264, HitId::EncCpu);
-            ry += 38.0;
+            let (ff_ok, ff_text) = match &self.ffmpeg_resolved {
+                Some(p) => (true, format!("Найден: {p}")),
+                None => (false, "FFmpeg не найден (установите winget install Gyan.FFmpeg.Essentials)".to_string()),
+            };
+            draw_status_pill(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, ry, inner_w, 32.0), ff_ok, &ff_text);
+            y += c2_h + 16.0;
 
-            self.draw_toggle_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Показывать курсор на видео", self.draft.show_cursor_in_video, HitId::ToggleCursor);
-            ry += 34.0;
-            self.draw_toggle_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Записывать системный звук", self.draft.record_system_audio, HitId::ToggleSysAudio);
-            ry += 34.0;
-            self.draw_toggle_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Записывать микрофон", self.draft.record_microphone, HitId::ToggleMic);
-            ry += 38.0;
-
-            // Mic selector + FFmpeg badge
-            let mic_label = self.current_mic_label();
-            draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 92.0, 30.0), "Микрофон", &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-            let mic_btn = UiRect::new(card_x + 114.0, ry, 250.0, 30.0);
-            self.draw_scroll_btn(&rt, mic_btn, Some(IconName::Microphone), &mic_label, ButtonStyle::Secondary, HitId::CycleMicDevice, true);
-
-            let ff_badge = UiRect::new(card_x + card_w - 16.0 - 184.0, ry + 3.0, 108.0, 24.0);
-            if self.ffmpeg_found {
-                draw_badge(&rt, &self.ctx, ff_badge, "FFmpeg найден", theme::SUCCESS_SUBTLE_BG, theme::SUCCESS_SUBTLE_BORDER, theme::SUCCESS_TEXT);
-            } else {
-                draw_badge(&rt, &self.ctx, ff_badge, "Нет FFmpeg", theme::PAUSE_SUBTLE_BG, theme::PAUSE_SUBTLE_BORDER, theme::PAUSE_TEXT);
-            }
-            let ff_btn = UiRect::new(card_x + card_w - 16.0 - 70.0, ry, 70.0, 30.0);
-            self.draw_scroll_btn(&rt, ff_btn, Some(IconName::Refresh), "Авто", ButtonStyle::Secondary, HitId::ResetFfmpeg, false);
-            y += c2_h + 14.0;
-
-            // CARD 3: Горячие клавиши
+            // 3. Аудио (WASAPI)
             let c3_h = 228.0f32;
             draw_card(&rt, UiRect::new(card_x, y, card_w, c3_h));
-            draw_section_header(&rt, &self.ctx, &mut self.icons, card_x + 16.0, y + 14.0, IconName::KeyCommand, "Горячие клавиши (нажмите на поле для смены)");
+            draw_card_header(
+                &rt, &self.ctx, &mut self.icons, inner_x, y + 16.0,
+                IconName::SoundHigh, theme::SUCCESS_SUBTLE_BG, theme::SUCCESS_SUBTLE_BORDER, theme::SUCCESS_TEXT,
+                "Аудио (WASAPI)",
+            );
+            let mut ry = y + 60.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Записывать системный звук",
+                "Звук из игр, браузера и приложений (WASAPI Loopback)",
+                self.draft.record_system_audio,
+                HitId::ToggleSysAudio,
+                false,
+            );
+            ry += 52.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Записывать микрофон",
+                "Микшируется с системным звуком в единую дорожку",
+                self.draft.record_microphone,
+                HitId::ToggleMic,
+                false,
+            );
+            ry += 54.0;
+            self.draw_combo_row(&rt, inner_x, ry, inner_w, "Устройство микрофона", ComboKind::Microphone);
+            y += c3_h + 16.0;
 
+            // 4. Горячие клавиши
+            let c4_h = 304.0f32;
+            draw_card(&rt, UiRect::new(card_x, y, card_w, c4_h));
+            draw_card_header(
+                &rt, &self.ctx, &mut self.icons, inner_x, y + 16.0,
+                IconName::KeyCommand, theme::CONTROL_BG, theme::PANEL_BORDER, theme::TEXT_PRIMARY,
+                "Горячие клавиши",
+            );
+            draw_text(
+                &rt,
+                &self.ctx,
+                UiRect::new(inner_x + 40.0, y + 48.0, inner_w - 40.0, 16.0),
+                "Кликните на поле и нажмите нужную комбинацию (Backspace — очистить)",
+                &self.ctx.font_12,
+                theme::TEXT_MUTED,
+                false,
+                false,
+            );
             let hk_labels = [
-                "Скриншот / выделить область",
-                "Запасная комбинация скриншота",
+                "Скриншот / Выделить область",
+                "Резервный хоткей захвата",
                 "Записать весь экран",
-                "Пауза / продолжить запись",
+                "Пауза / Продолжить запись",
                 "Остановить запись",
             ];
-            let mut ry = y + 46.0;
+            let mut ry = y + 76.0;
             for (idx, lbl) in hk_labels.iter().enumerate() {
-                draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 300.0, 30.0), lbl, &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-                let field_rect = UiRect::new(card_x + card_w - 16.0 - 180.0, ry, 180.0, 30.0);
+                draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w - 200.0, 34.0), lbl, &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
+                let field_r = UiRect::new(inner_x + inner_w - 190.0, ry, 190.0, 34.0);
                 let is_cap = self.capturing_hotkey == Some(idx);
-                let text = if is_cap {
-                    "Нажмите клавиши…".to_string()
+                let bg = if is_cap { theme::CARD_ELEVATED } else { theme::CONTROL_BG };
+                let border = if is_cap {
+                    theme::FOCUS_BORDER
+                } else if self.hovered == Some(HitId::Hotkey(idx)) {
+                    theme::INPUT_BORDER
                 } else {
-                    self.hotkey_ref(idx).to_string()
+                    theme::PANEL_BORDER
                 };
-                draw_text_field(
-                    &rt,
-                    &self.ctx,
-                    field_rect,
-                    &text,
-                    "Не назначено",
-                    is_cap,
-                    self.hovered == Some(HitId::Hotkey(idx)),
-                );
-                self.scroll_hits.push((HitId::Hotkey(idx), field_rect));
-                ry += 35.0;
+                fill_rounded_rect(&rt, field_r, theme::RADIUS_BUTTON, bg);
+                stroke_rounded_rect(&rt, field_r, theme::RADIUS_BUTTON, border, if is_cap { 1.5 } else { 1.0 });
+                let txt = if is_cap { "Нажмите клавиши…".to_string() } else { self.hotkey_ref(idx).to_string() };
+                let col = if is_cap || txt.is_empty() { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };
+                let shown = if txt.is_empty() { "Не назначено" } else { &txt };
+                draw_text(&rt, &self.ctx, field_r, shown, &self.ctx.font_mono_12, col, true, false);
+                self.scroll_hits.push((HitId::Hotkey(idx), field_r));
+                ry += 42.0;
             }
-            y += c3_h + 14.0;
+            y += c4_h + 16.0;
 
-            // CARD 4: Система, обновления и удаление
-            let c4_h = 248.0f32;
-            draw_card(&rt, UiRect::new(card_x, y, card_w, c4_h));
-            draw_section_header(&rt, &self.ctx, &mut self.icons, card_x + 16.0, y + 14.0, IconName::ShieldCheck, "Система и обновления");
+            // 5. Система
+            let c5_h = 374.0f32;
+            draw_card(&rt, UiRect::new(card_x, y, card_w, c5_h));
+            draw_card_header(
+                &rt, &self.ctx, &mut self.icons, inner_x, y + 16.0,
+                IconName::Settings, theme::CONTROL_BG, theme::PANEL_BORDER, theme::TEXT_PRIMARY,
+                "Система",
+            );
+            let mut ry = y + 60.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Показывать уведомления",
+                "Всплывающие окна после сохранения или копирования скриншотов и видео",
+                self.draft.show_notifications,
+                HitId::ToggleNotifications,
+                false,
+            );
+            ry += 52.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Автозапуск с Windows",
+                "Автоматически запускать SeShotRec в трее при входе в систему",
+                self.draft.autostart_with_windows,
+                HitId::ToggleAutostart,
+                false,
+            );
+            ry += 52.0;
+            self.draw_two_line_switch(
+                &rt, inner_x, ry, inner_w,
+                "Запускать с правами администратора",
+                "Горячие клавиши будут работать поверх админской консоли, Диспетчера задач и игр",
+                self.draft.run_as_administrator,
+                HitId::ToggleAdmin,
+                self.is_admin_now,
+            );
+            ry += 56.0;
 
-            let mut ry = y + 46.0;
-            self.draw_toggle_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Запускать вместе с Windows", self.draft.autostart_with_windows, HitId::ToggleAutostart);
-            ry += 36.0;
-
-            draw_text(&rt, &self.ctx, UiRect::new(card_x + 16.0, ry, 280.0, 30.0), "Запускать с правами администратора", &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-            if self.is_admin_now {
-                draw_badge(&rt, &self.ctx, UiRect::new(card_x + 258.0, ry + 4.0, 66.0, 22.0), "Активно", theme::SUCCESS_SUBTLE_BG, theme::SUCCESS_SUBTLE_BORDER, theme::SUCCESS_TEXT);
-            }
-            let admin_sw = UiRect::new(card_x + card_w - 16.0 - 44.0, ry, 44.0, 30.0);
-            draw_toggle_switch(&rt, admin_sw, self.draft.run_as_administrator, self.hovered == Some(HitId::ToggleAdmin));
-            self.scroll_hits.push((HitId::ToggleAdmin, admin_sw));
-            ry += 36.0;
-
-            self.draw_toggle_row(&rt, card_x + 16.0, ry, card_w - 32.0, "Показывать уведомления после сохранения", self.draft.show_notifications, HitId::ToggleNotifications);
-            ry += 42.0;
+            draw_divider_h(&rt, inner_x, inner_x + inner_w, ry);
+            ry += 14.0;
 
             // Updates row
-            let upd_btn = UiRect::new(card_x + 16.0, ry, 182.0, 32.0);
-            self.draw_scroll_btn(
+            draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w - 205.0, 20.0), "Обновления программы", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+            draw_text(
                 &rt,
-                upd_btn,
+                &self.ctx,
+                UiRect::new(inner_x, ry + 20.0, inner_w - 205.0, 18.0),
+                &self.update_status,
+                &self.ctx.font_12,
+                if self.update_status_ok { theme::TEXT_MUTED } else { theme::RECORD_TEXT },
+                false,
+                false,
+            );
+            let upd_r = UiRect::new(inner_x + inner_w - 190.0, ry + 2.0, 190.0, 34.0);
+            draw_button(
+                &rt, &self.ctx, &mut self.icons, upd_r,
                 Some(IconName::RefreshDouble),
                 if self.checking_updates { "Проверка…" } else { "Проверить обновления" },
                 ButtonStyle::Secondary,
-                HitId::CheckUpdates,
+                self.hovered == Some(HitId::CheckUpdates),
+                self.pressed == Some(HitId::CheckUpdates),
+                !self.checking_updates,
                 false,
             );
-            if !self.update_status.is_empty() {
-                draw_text(
-                    &rt,
-                    &self.ctx,
-                    UiRect::new(upd_btn.right() + 12.0, ry, card_w - 220.0, 32.0),
-                    &self.update_status,
-                    &self.ctx.font_11,
-                    if self.update_status_ok { theme::SUCCESS_TEXT } else { theme::RECORD_TEXT },
-                    false,
-                    false,
-                );
-            }
-            ry += 44.0;
+            self.scroll_hits.push((HitId::CheckUpdates, upd_r));
+            ry += 52.0;
 
-            // Uninstall button
-            let uninst_btn = UiRect::new(card_x + 16.0, ry, 182.0, 32.0);
-            self.draw_scroll_btn(&rt, uninst_btn, Some(IconName::Trash), "Удалить программу…", ButtonStyle::DangerSubtle, HitId::UninstallApp, false);
+            draw_divider_h(&rt, inner_x, inner_x + inner_w, ry);
+            ry += 14.0;
 
-            y += c4_h + 18.0;
+            // Uninstall row
+            draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w - 130.0, 20.0), "Удалить программу", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+            draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry + 20.0, inner_w - 130.0, 18.0), "Удалит SeShotRec, ярлыки и автозапуск (скриншоты и видео останутся)", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+            let uninst_r = UiRect::new(inner_x + inner_w - 112.0, ry + 2.0, 112.0, 34.0);
+            draw_button(
+                &rt, &self.ctx, &mut self.icons, uninst_r,
+                Some(IconName::Trash),
+                "Удалить",
+                ButtonStyle::DangerSubtle,
+                self.hovered == Some(HitId::UninstallApp),
+                self.pressed == Some(HitId::UninstallApp),
+                true,
+                false,
+            );
+            self.scroll_hits.push((HitId::UninstallApp, uninst_r));
+
+            y += c5_h + 18.0;
 
             let total_content_h = y - content_start;
             self.max_scroll = (total_content_h - view_h).max(0.0);
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
 
+            // Render open ComboBox dropdown popup on top of scrolled cards
+            if let Some(dd) = &self.open_dropdown {
+                let kind = dd.kind;
+                let items = self.combo_items(kind);
+                let selected = self.combo_selected_idx(kind);
+                let row_h = 32.0f32;
+                let pop_h = items.len() as f32 * row_h + 12.0;
+                let mut pop_y = dd.anchor.bottom() + 4.0;
+                if pop_y + pop_h > self.h_dip - footer_h - 6.0 {
+                    pop_y = (dd.anchor.y - pop_h - 4.0).max(header_h + 6.0);
+                }
+                let pop_r = UiRect::new(dd.anchor.x, pop_y, dd.anchor.w, pop_h);
+                draw_panel_surface(&rt, pop_r, 10.0, true);
+                for (i, text) in items.iter().enumerate() {
+                    let ir = UiRect::new(pop_r.x + 6.0, pop_r.y + 6.0 + i as f32 * row_h, pop_r.w - 12.0, row_h);
+                    let id = HitId::DropdownItem(kind, i);
+                    let style = if i == selected {
+                        ButtonStyle::ActivePill
+                    } else {
+                        ButtonStyle::Ghost
+                    };
+                    draw_button(
+                        &rt, &self.ctx, &mut self.icons, ir,
+                        None, text, style,
+                        self.hovered == Some(id),
+                        self.pressed == Some(id),
+                        true, true,
+                    );
+                    self.dropdown_hits.push((id, ir));
+                }
+            }
+
             rt.PopAxisAlignedClip();
 
-            // Thin scrollbar thumb
+            // Subtle dark scrollbar thumb (matching settings.png right edge)
             if self.max_scroll > 1.0 {
                 let track_h = view_h - 16.0;
-                let thumb_h = (track_h * (view_h / total_content_h)).clamp(28.0, track_h);
+                let thumb_h = (track_h * (view_h / total_content_h)).clamp(36.0, track_h);
                 let thumb_y = header_h + 8.0 + (self.scroll_y / self.max_scroll) * (track_h - thumb_h);
                 fill_rounded_rect(
                     &rt,
-                    UiRect::new(self.w_dip - 8.0, thumb_y, 4.0, thumb_h),
-                    2.0,
+                    UiRect::new(self.w_dip - 10.0, thumb_y, 5.0, thumb_h),
+                    2.5,
                     theme::PANEL_BORDER,
                 );
             }
 
-            // ---- Fixed Footer ----
+            // ---- Sticky Bottom Footer (`CardBg`, matching settings.png 1-to-1) ----
             let fy = self.h_dip - footer_h;
-            fill_rounded_rect(&rt, UiRect::new(0.0, fy, self.w_dip, footer_h), 0.0, theme::CANVAS_BG);
+            fill_rounded_rect(&rt, UiRect::new(0.0, fy, self.w_dip, footer_h), 0.0, theme::CARD_BG);
             draw_divider_h(&rt, 0.0, self.w_dip, fy + 0.5);
 
-            let save_r = UiRect::new(self.w_dip - 20.0 - 122.0, fy + 14.0, 122.0, 36.0);
-            let cancel_r = UiRect::new(save_r.x - 10.0 - 96.0, fy + 14.0, 96.0, 36.0);
+            let save_r = UiRect::new(self.w_dip - 22.0 - 126.0, fy + 14.0, 126.0, 34.0);
+            let cancel_r = UiRect::new(save_r.x - 10.0 - 108.0, fy + 14.0, 108.0, 34.0);
             draw_button(&rt, &self.ctx, &mut self.icons, cancel_r, None, "Отмена", ButtonStyle::Secondary, self.hovered == Some(HitId::Cancel), self.pressed == Some(HitId::Cancel), true, false);
             draw_button(&rt, &self.ctx, &mut self.icons, save_r, Some(IconName::Check), "Сохранить", ButtonStyle::PrimarySatin, self.hovered == Some(HitId::Save), self.pressed == Some(HitId::Save), true, false);
             self.fixed_hits.push((HitId::Cancel, cancel_r));
@@ -632,53 +846,82 @@ impl SettingsState {
         }
     }
 
-    fn draw_folder_row(&mut self, rt: &ID2D1RenderTarget, x: f32, y: f32, w: f32, label: &str, value: &str, hit: HitId) {
-        draw_text(rt, &self.ctx, UiRect::new(x, y, 88.0, 30.0), label, &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-        let field_w = (w - 88.0 - 94.0 - 8.0).max(100.0);
-        draw_text_field(rt, &self.ctx, UiRect::new(x + 88.0, y, field_w, 30.0), value, "", false, false);
-        let btn_r = UiRect::new(x + w - 94.0, y, 94.0, 30.0);
-        self.draw_scroll_btn(rt, btn_r, Some(IconName::Folder), "Обзор…", ButtonStyle::Secondary, hit, false);
+    fn draw_path_row(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        w: f32,
+        value: &str,
+        btn_icon: Option<IconName>,
+        btn_label: &str,
+        hit: HitId,
+    ) {
+        let btn_w = 112.0f32;
+        draw_text_field(rt, &self.ctx, UiRect::new(x, y, w - btn_w - 8.0, 34.0), value, "Автоматически (PATH / WinGet)", false, false);
+        let btn_r = UiRect::new(x + w - btn_w, y, btn_w, 34.0);
+        draw_button(rt, &self.ctx, &mut self.icons, btn_r, btn_icon, btn_label, ButtonStyle::Secondary, self.hovered == Some(hit), self.pressed == Some(hit), true, false);
+        self.scroll_hits.push((hit, btn_r));
     }
 
-    fn draw_toggle_row(&mut self, rt: &ID2D1RenderTarget, x: f32, y: f32, w: f32, label: &str, checked: bool, hit: HitId) {
-        draw_text(rt, &self.ctx, UiRect::new(x, y, w - 54.0, 30.0), label, &self.ctx.font_12, theme::TEXT_SECONDARY, false, false);
-        let sw = UiRect::new(x + w - 44.0, y, 44.0, 30.0);
-        draw_toggle_switch(rt, sw, checked, self.hovered == Some(hit));
-        self.scroll_hits.push((hit, sw));
+    fn draw_combo_row(&mut self, rt: &ID2D1RenderTarget, x: f32, y: f32, w: f32, label: &str, kind: ComboKind) {
+        let label_w = 185.0f32;
+        draw_text(rt, &self.ctx, UiRect::new(x, y, label_w, 34.0), label, &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
+        let combo_r = UiRect::new(x + label_w, y, w - label_w, 34.0);
+        let items = self.combo_items(kind);
+        let idx = self.combo_selected_idx(kind);
+        let val = items.get(idx).map(String::as_str).unwrap_or("");
+        let is_open = self.open_dropdown.as_ref().map(|d| d.kind) == Some(kind);
+        draw_combobox(rt, &self.ctx, &mut self.icons, combo_r, val, is_open, self.hovered == Some(HitId::Combo(kind)));
+        self.scroll_hits.push((HitId::Combo(kind), combo_r));
     }
 
-    fn draw_seg(&mut self, rt: &ID2D1RenderTarget, rect: UiRect, label: &str, active: bool, hit: HitId) {
-        let style = if active { ButtonStyle::ActivePill } else { ButtonStyle::Secondary };
-        draw_button(rt, &self.ctx, &mut self.icons, rect, None, label, style, self.hovered == Some(hit), self.pressed == Some(hit), true, false);
-        self.scroll_hits.push((hit, rect));
-    }
-
-    fn draw_scroll_btn(&mut self, rt: &ID2D1RenderTarget, rect: UiRect, icon: Option<IconName>, label: &str, style: ButtonStyle, hit: HitId, align_left: bool) {
-        draw_button(rt, &self.ctx, &mut self.icons, rect, icon, label, style, self.hovered == Some(hit), self.pressed == Some(hit), true, align_left);
-        self.scroll_hits.push((hit, rect));
+    #[allow(clippy::too_many_arguments)]
+    fn draw_two_line_switch(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        w: f32,
+        title: &str,
+        subtitle: &str,
+        checked: bool,
+        hit: HitId,
+        show_admin_badge: bool,
+    ) {
+        let text_w = w - 58.0;
+        draw_text(rt, &self.ctx, UiRect::new(x, y, text_w, 20.0), title, &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+        if show_admin_badge {
+            let (tw, _) = self.ctx.measure_text(title, &self.ctx.font_13_semi);
+            let br = UiRect::new(x + tw + 10.0, y, 76.0, 20.0);
+            fill_rounded_rect(rt, br, 6.0, theme::SUCCESS_SUBTLE_BG);
+            stroke_rounded_rect(rt, br, 6.0, theme::SUCCESS_SUBTLE_BORDER, 1.0);
+            self.icons.draw(rt, &self.ctx, IconName::ShieldCheck, br.x + 6.0, br.y + 4.0, 12.0, theme::SUCCESS_TEXT, 1.65);
+            draw_text(rt, &self.ctx, UiRect::new(br.x + 21.0, br.y, br.w - 24.0, br.h), "Активно", &self.ctx.font_11, theme::SUCCESS_TEXT, false, false);
+        }
+        draw_text(rt, &self.ctx, UiRect::new(x, y + 20.0, text_w, 18.0), subtitle, &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+        let sw_r = UiRect::new(x + w - 44.0, y + 4.0, 44.0, 30.0);
+        let full_row = UiRect::new(x, y, w, 38.0);
+        draw_toggle_switch(rt, sw_r, checked, self.hovered == Some(hit));
+        self.scroll_hits.push((hit, full_row));
     }
 }
 
-fn draw_section_header(
+#[allow(clippy::too_many_arguments)]
+fn draw_card_header(
     rt: &ID2D1RenderTarget,
     ctx: &D2dContext,
     icons: &mut IconCache,
     x: f32,
     y: f32,
     icon: IconName,
+    bg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    border: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
     title: &str,
 ) {
-    icons.draw(rt, ctx, icon, x, y + 2.0, 15.0, theme::TEXT_SECONDARY, 1.65);
-    draw_text(
-        rt,
-        ctx,
-        UiRect::new(x + 22.0, y, 480.0, 20.0),
-        title,
-        &ctx.font_13_semi,
-        theme::TEXT_PRIMARY,
-        false,
-        false,
-    );
+    draw_icon_badge(rt, ctx, icons, UiRect::new(x, y, 30.0, 30.0), 8.0, icon, 15.0, bg, border, fg);
+    draw_text(rt, ctx, UiRect::new(x + 40.0, y, 420.0, 30.0), title, &ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
 }
 
 unsafe extern "system" fn settings_wnd_proc(
@@ -698,6 +941,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL => {
+                st.open_dropdown = None;
                 let delta = ((wparam.0 >> 16) as i16) as f32;
                 st.scroll_y = (st.scroll_y - delta * 0.45).clamp(0.0, st.max_scroll);
                 let _ = InvalidateRect(hwnd, None, false);
@@ -711,20 +955,18 @@ unsafe extern "system" fn settings_wnd_proc(
                         let _ = InvalidateRect(hwnd, None, false);
                         return LRESULT(0);
                     }
+                    if vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32 {
+                        st.hotkey_mut(idx).clear();
+                        st.capturing_hotkey = None;
+                        let _ = InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
                     if !is_modifier_vk(vk) {
                         let mut mods = 0u32;
-                        if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
-                            mods |= MOD_CONTROL;
-                        }
-                        if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 {
-                            mods |= MOD_SHIFT;
-                        }
-                        if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
-                            mods |= MOD_ALT;
-                        }
-                        if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32)) as u16 & 0x8000) != 0 {
-                            mods |= MOD_WIN;
-                        }
+                        if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_CONTROL; }
+                        if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_SHIFT; }
+                        if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_ALT; }
+                        if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32)) as u16 & 0x8000) != 0 { mods |= MOD_WIN; }
                         let formatted = format_hotkey(mods, vk);
                         if !formatted.is_empty() {
                             *st.hotkey_mut(idx) = formatted;
@@ -734,7 +976,12 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 as u32 {
-                    let _ = DestroyWindow(hwnd);
+                    if st.open_dropdown.is_some() {
+                        st.open_dropdown = None;
+                        let _ = InvalidateRect(hwnd, None, false);
+                    } else {
+                        let _ = DestroyWindow(hwnd);
+                    }
                     return LRESULT(0);
                 }
             }
@@ -787,7 +1034,13 @@ unsafe extern "system" fn settings_wnd_proc(
             WM_LBUTTONDOWN => {
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                st.pressed = st.hit(x, y);
+                let hit = st.hit(x, y);
+                if hit.is_none() && st.open_dropdown.is_some() {
+                    st.open_dropdown = None;
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                st.pressed = hit;
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }

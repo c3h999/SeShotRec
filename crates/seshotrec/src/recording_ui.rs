@@ -413,18 +413,34 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>) {
             false,
         );
 
-        // Stop button
+        // Stop button (filled white square icon matching v1.0.5 recording-and-tray.png 1-to-1)
         draw_button(
             &rt,
             ctx,
             icons,
             stop_rect,
-            Some(IconName::Square),
-            "Стоп",
+            None,
+            "",
             ButtonStyle::RecordDanger,
             hovered == Some(BarHit::Stop),
             pressed == Some(BarHit::Stop),
             true,
+            false,
+        );
+        fill_rounded_rect(
+            &rt,
+            UiRect::new(stop_rect.x + 14.0, stop_rect.y + (stop_rect.h - 10.0) * 0.5, 10.0, 10.0),
+            2.0,
+            theme::WHITE,
+        );
+        draw_text(
+            &rt,
+            ctx,
+            UiRect::new(stop_rect.x + 31.0, stop_rect.y, stop_rect.w - 36.0, stop_rect.h),
+            "Стоп",
+            &ctx.font_12_semi,
+            theme::WHITE,
+            false,
             false,
         );
 

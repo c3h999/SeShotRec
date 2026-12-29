@@ -196,7 +196,7 @@ fn render_toast(hwnd: HWND, st: &mut ToastState, pos: Option<POINT>) {
         }
         draw_panel_surface(&rt, panel, theme::RADIUS_PANEL, true);
 
-        // Icon badge
+        // Icon badge (matches v1.0.5 ResultToastWindow 1-to-1)
         let badge = UiRect::new(panel.x + 14.0, panel.y + 14.0, 38.0, 38.0);
         let (badge_bg, badge_border, badge_fg, badge_icon) = match kind {
             ToastKind::Success => (
@@ -206,10 +206,10 @@ fn render_toast(hwnd: HWND, st: &mut ToastState, pos: Option<POINT>) {
                 IconName::Check,
             ),
             ToastKind::Video => (
-                theme::CONTROL_BG,
-                theme::PANEL_BORDER,
-                theme::TEXT_PRIMARY,
-                IconName::VideoCamera,
+                theme::RECORD_SUBTLE_BG,
+                theme::RECORD_SUBTLE_BORDER,
+                theme::RECORD_TEXT,
+                IconName::MediaVideo,
             ),
             ToastKind::Error => (
                 theme::RECORD_SUBTLE_BG,
