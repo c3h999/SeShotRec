@@ -125,7 +125,11 @@ impl IconCache {
                     CompiledPrim::Geometry(geo, filled) => {
                         let g: ID2D1Geometry = geo.clone().into();
                         if *filled {
+                            // Iconoir dot primitives (DotsGrid3x3, MoreVert) use r=0.5 in 24x24
+                            // with BOTH fill and stroke in the official SVG; stroking keeps them
+                            // crisp full-brightness dots at 15px instead of sub-pixel specks.
                             rt.FillGeometry(&g, &brush, None);
+                            rt.DrawGeometry(&g, &brush, stroke_in_24 * 0.75, &ctx.stroke_round);
                         } else {
                             rt.DrawGeometry(&g, &brush, stroke_in_24, &ctx.stroke_round);
                         }
