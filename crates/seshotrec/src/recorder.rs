@@ -260,10 +260,6 @@ impl VideoRecorder {
         }
     }
 
-    pub fn options(&self) -> &RecordingOptions {
-        &self.options
-    }
-
     pub fn pause(&mut self) {
         if self.paused {
             return;

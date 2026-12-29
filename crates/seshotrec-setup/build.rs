@@ -1,6 +1,15 @@
+use std::path::Path;
+
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(has_embedded_payload)");
     println!("cargo:rerun-if-changed=../../assets/SeShotRec.ico");
     println!("cargo:rerun-if-changed=../../assets/app.manifest");
+    println!("cargo:rerun-if-changed=payload/SeShotRec.exe.zst");
+
+    if Path::new("payload/SeShotRec.exe.zst").is_file() {
+        println!("cargo:rustc-cfg=has_embedded_payload");
+    }
+
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/SeShotRec.ico");

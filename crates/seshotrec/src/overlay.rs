@@ -48,14 +48,10 @@ pub enum OverlayOutcome {
     Cancelled,
     Copy {
         image: BgraFrame,
-        record_system_audio: bool,
-        record_microphone: bool,
     },
     Save {
         image: BgraFrame,
         quick_save: bool,
-        record_system_audio: bool,
-        record_microphone: bool,
     },
     StartRecording {
         region_px: CaptureRegion,
@@ -314,14 +310,7 @@ impl OverlayState {
             return;
         }
         let image = self.export_annotated();
-        self.finish(
-            hwnd,
-            OverlayOutcome::Copy {
-                image,
-                record_system_audio: self.record_system_audio,
-                record_microphone: self.record_microphone,
-            },
-        );
+        self.finish(hwnd, OverlayOutcome::Copy { image });
     }
 
     fn finish_save(&mut self, hwnd: HWND, quick_save: bool) {
@@ -329,15 +318,7 @@ impl OverlayState {
             return;
         }
         let image = self.export_annotated();
-        self.finish(
-            hwnd,
-            OverlayOutcome::Save {
-                image,
-                quick_save,
-                record_system_audio: self.record_system_audio,
-                record_microphone: self.record_microphone,
-            },
-        );
+        self.finish(hwnd, OverlayOutcome::Save { image, quick_save });
     }
 
     fn finish_record(&mut self, hwnd: HWND) {

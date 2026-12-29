@@ -1,13 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dialogs;
 mod overlay;
 mod platform;
 mod recorder;
 mod recording_ui;
+mod settings_ui;
 mod toast;
 mod tray;
 mod wasapi;
 
+use dialogs::{show_confirm_uninstall_dialog, show_update_available_dialog, UpdateDialogOutcome};
 use overlay::{run_selection_overlay, OverlayOutcome};
 use platform::{
     capture_virtual_screen, copy_image_to_clipboard, is_running_as_administrator,
@@ -19,11 +22,13 @@ use recording_ui::{
     RecordingControlBar, RecordingFrame, REC_ACTION_CANCEL, REC_ACTION_PAUSE_RESUME,
     REC_ACTION_STOP, WM_REC_ACTION,
 };
+use settings_ui::{show_settings_window, SettingsOutcome};
 use ssr_core::hotkeys::{try_parse_hotkey, HotkeyAction, MOD_NOREPEAT};
 use ssr_core::image_export::save_frame_to_file;
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::{to_wide_null, SettingsService};
 use ssr_core::uninstaller::perform_uninstall;
+use ssr_core::updater::{check_for_update, ReleaseUpdateInfo, UpdateCheckStatus};
 use ssr_ui::win32_window::{module_handle, register_window_class};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -41,16 +46,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, IDYES, MB_ICONWARNING,
-    MB_YESNO, MSG, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
+    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_TIMER,
 };
 
 const CONTROLLER_CLASS: &str = "SeShotRec_ControllerWindow";
 const TIMER_REC_TICK: usize = 101;
+const TIMER_UPDATE_STARTUP: usize = 102;
+const TIMER_UPDATE_PERIODIC: usize = 103;
 const WM_FINALIZE_DONE: u32 = 0x8000 + 21;
+const WM_BG_UPDATE_FOUND: u32 = 0x8000 + 22;
+
+const POSTPONE_THREE_DAYS_SECS: i64 = 3 * 24 * 3600;
+const TWELVE_HOURS_MS: u32 = 12 * 3600 * 1000;
 
 static FINALIZE_RESULT: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
+static BG_UPDATE_INFO: Mutex<Option<ReleaseUpdateInfo>> = Mutex::new(None);
 
 struct ActiveRecording {
     recorder: VideoRecorder,
@@ -63,6 +75,7 @@ struct AppController {
     settings: SettingsService,
     tray: TrayIcon,
     overlay_active: bool,
+    settings_open: bool,
     finalizing: bool,
     active_recording: Option<ActiveRecording>,
     registered_hotkeys: Vec<i32>,
@@ -118,8 +131,53 @@ impl AppController {
         }
     }
 
+    fn trigger_background_update_check(&self) {
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            let res = check_for_update();
+            if res.status == UpdateCheckStatus::UpdateAvailable {
+                if let Some(info) = res.update {
+                    if let Ok(mut g) = BG_UPDATE_INFO.lock() {
+                        *g = Some(info);
+                    }
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_BG_UPDATE_FOUND,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    fn on_bg_update_found(&mut self) {
+        if self.overlay_active || self.settings_open || self.active_recording.is_some() {
+            return;
+        }
+        let Some(info) = BG_UPDATE_INFO.lock().ok().and_then(|mut g| g.take()) else {
+            return;
+        };
+        if self.settings.is_update_postponed(&info.tag_name) {
+            return;
+        }
+        let tag = info.tag_name.clone();
+        match show_update_available_dialog(info) {
+            UpdateDialogOutcome::Postpone => {
+                self.settings.postpone_update(&tag, POSTPONE_THREE_DAYS_SECS);
+            }
+            UpdateDialogOutcome::LaunchedInstaller => unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            },
+            UpdateDialogOutcome::Closed => {}
+        }
+        trim_working_set();
+    }
+
     fn start_capture_overlay(&mut self) {
-        if self.overlay_active || self.active_recording.is_some() || self.finalizing {
+        if self.overlay_active || self.settings_open || self.active_recording.is_some() || self.finalizing {
             return;
         }
         self.overlay_active = true;
@@ -227,6 +285,49 @@ impl AppController {
             }
         }
 
+        trim_working_set();
+    }
+
+    fn open_settings(&mut self) {
+        if self.settings_open || self.overlay_active {
+            return;
+        }
+        self.settings.sync_autostart_from_registry();
+        self.settings_open = true;
+        let outcome = show_settings_window(&self.settings.current);
+        self.settings_open = false;
+
+        match outcome {
+            SettingsOutcome::Cancelled => {}
+            SettingsOutcome::Saved(updated) => {
+                let want_admin = updated.run_as_administrator;
+                self.settings.save(updated);
+                self.register_hotkeys();
+                if want_admin && !is_running_as_administrator() && try_restart_as_administrator() {
+                    unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                    return;
+                }
+            }
+            SettingsOutcome::RequestUninstall { remove_user_settings } => {
+                if self.active_recording.is_some() {
+                    self.cancel_recording();
+                }
+                perform_uninstall(remove_user_settings);
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                return;
+            }
+            SettingsOutcome::RequestPostponeUpdate(tag) => {
+                self.settings.postpone_update(&tag, POSTPONE_THREE_DAYS_SECS);
+            }
+            SettingsOutcome::ExitForInstaller => unsafe {
+                let _ = DestroyWindow(self.hwnd);
+                return;
+            },
+        }
         trim_working_set();
     }
 
@@ -386,16 +487,7 @@ impl AppController {
                 self.settings.ensure_save_folders_exist();
                 open_path_in_shell(&PathBuf::from(&self.settings.current.videos_folder));
             }
-            MENU_ACTION_SETTINGS => {
-                if self.settings.current.show_notifications {
-                    show_toast(
-                        ToastKind::Success,
-                        "Настройки (Этап 5)",
-                        "Окно настроек Studio Graphite будет добавлено на Этапе 5",
-                        None,
-                    );
-                }
-            }
+            MENU_ACTION_SETTINGS => self.open_settings(),
             MENU_ACTION_EXIT => {
                 if self.active_recording.is_some() {
                     self.cancel_recording();
@@ -409,28 +501,12 @@ impl AppController {
     }
 }
 
-fn handle_uninstall_cli() {
-    let text = to_wide_null(
-        "Удалить SeShotRec с этого компьютера?\nСкриншоты и видео останутся нетронутыми.",
-    );
-    let cap = to_wide_null("Удаление SeShotRec");
-    let res = unsafe {
-        MessageBoxW(
-            HWND::default(),
-            PCWSTR(text.as_ptr()),
-            PCWSTR(cap.as_ptr()),
-            MB_YESNO | MB_ICONWARNING,
-        )
-    };
-    if res == IDYES {
-        perform_uninstall(false);
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a.eq_ignore_ascii_case("--uninstall")) {
-        handle_uninstall_cli();
+        if let Some(remove_settings) = show_confirm_uninstall_dialog() {
+            perform_uninstall(remove_settings);
+        }
         return;
     }
 
@@ -481,6 +557,7 @@ fn main() {
         settings,
         tray,
         overlay_active: false,
+        settings_open: false,
         finalizing: false,
         active_recording: None,
         registered_hotkeys: Vec::new(),
@@ -490,6 +567,8 @@ fn main() {
     let ptr: *mut AppController = &mut *ctrl;
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+        SetTimer(hwnd, TIMER_UPDATE_STARTUP, 4000, None);
+        SetTimer(hwnd, TIMER_UPDATE_PERIODIC, TWELVE_HOURS_MS, None);
         trim_working_set();
 
         let mut msg = MSG::default();
@@ -561,11 +640,20 @@ unsafe extern "system" fn controller_wnd_proc(
                             );
                         }
                     }
+                } else if wparam.0 == TIMER_UPDATE_STARTUP {
+                    let _ = KillTimer(hwnd, TIMER_UPDATE_STARTUP);
+                    ctrl.trigger_background_update_check();
+                } else if wparam.0 == TIMER_UPDATE_PERIODIC {
+                    ctrl.trigger_background_update_check();
                 }
                 return LRESULT(0);
             }
             WM_FINALIZE_DONE => {
                 ctrl.on_finalize_done();
+                return LRESULT(0);
+            }
+            WM_BG_UPDATE_FOUND => {
+                ctrl.on_bg_update_found();
                 return LRESULT(0);
             }
             WM_DESTROY => {
