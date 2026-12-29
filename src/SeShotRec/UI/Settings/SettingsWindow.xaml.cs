@@ -6,8 +6,10 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using SeShotRec.Core.Models;
+using SeShotRec.Core.Services;
 using SeShotRec.Platform;
 using SeShotRec.Recording;
+using SeShotRec.UI.Updates;
 
 namespace SeShotRec.UI.Settings;
 
@@ -15,16 +17,28 @@ public partial class SettingsWindow : Window
 {
     private readonly AppSettings _workingCopy;
     private readonly FfmpegProcessManager _ffmpegManager;
+    private readonly UpdateService _updateService;
+    private readonly SettingsService _settingsService;
 
     public AppSettings? SavedSettings { get; private set; }
     public bool UninstallRequested { get; private set; }
     public bool RemoveSettingsOnUninstall { get; private set; }
+    public bool UpdateInstallerLaunched { get; private set; }
 
-    public SettingsWindow(AppSettings current, FfmpegProcessManager ffmpegManager)
+    public SettingsWindow(
+        AppSettings current,
+        FfmpegProcessManager ffmpegManager,
+        UpdateService updateService,
+        SettingsService settingsService)
     {
         InitializeComponent();
         _workingCopy = current.Clone();
         _ffmpegManager = ffmpegManager;
+        _updateService = updateService;
+        _settingsService = settingsService;
+
+        VersionBadgeText.Text = UpdateService.CurrentVersionDisplay;
+        UpdateStatusText.Text = $"Текущая версия: {UpdateService.CurrentVersionDisplay}";
 
         SourceInitialized += (_, _) => ApplyDarkTitleBar();
         PopulateFields();
@@ -216,6 +230,63 @@ public partial class SettingsWindow : Window
         SavedSettings = _workingCopy;
         DialogResult = true;
         Close();
+    }
+
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        CheckUpdatesBtn.IsEnabled = false;
+        CheckUpdatesLabel.Text = "Проверка…";
+        UpdateStatusText.Text = "Подключение к GitHub…";
+        UpdateStatusText.Foreground = BrushToken("TextMutedBrush");
+
+        try
+        {
+            UpdateCheckResult result = await _updateService.CheckForUpdateAsync();
+            if (!IsLoaded && !IsVisible) return;
+
+            switch (result.Status)
+            {
+                case UpdateCheckStatus.UpdateAvailable when result.Update is not null:
+                    UpdateStatusText.Text = $"Доступна версия {result.Update.TagName}";
+                    UpdateStatusText.Foreground = BrushToken("SuccessTextBrush");
+
+                    var dlg = new UpdateAvailableWindow(_updateService, result.Update) { Owner = this };
+                    dlg.ShowDialog();
+
+                    if (dlg.Action == UpdateDialogAction.InstallerLaunched)
+                    {
+                        UpdateInstallerLaunched = true;
+                        DialogResult = false;
+                        Close();
+                        return;
+                    }
+                    if (dlg.Action == UpdateDialogAction.Postpone)
+                    {
+                        _settingsService.PostponeUpdate(result.Update.TagName, TimeSpan.FromDays(3));
+                        UpdateStatusText.Text = $"Обновление {result.Update.TagName} отложено";
+                        UpdateStatusText.Foreground = BrushToken("TextMutedBrush");
+                    }
+                    break;
+
+                case UpdateCheckStatus.UpToDate:
+                    UpdateStatusText.Text = $"Установлена актуальная версия ({UpdateService.CurrentVersionDisplay})";
+                    UpdateStatusText.Foreground = BrushToken("SuccessTextBrush");
+                    break;
+
+                default:
+                    UpdateStatusText.Text = result.ErrorMessage ?? "Не удалось проверить обновления";
+                    UpdateStatusText.Foreground = BrushToken("RecordTextBrush");
+                    break;
+            }
+        }
+        finally
+        {
+            if (IsLoaded || IsVisible)
+            {
+                CheckUpdatesBtn.IsEnabled = true;
+                CheckUpdatesLabel.Text = "Проверить обновления";
+            }
+        }
     }
 
     private void Uninstall_Click(object sender, RoutedEventArgs e)

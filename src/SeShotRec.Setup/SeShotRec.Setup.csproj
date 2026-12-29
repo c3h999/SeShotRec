@@ -15,9 +15,9 @@
     <Product>SeShotRec Setup</Product>
     <Title>SeShotRec — Установщик</Title>
     <Description>Graphical installer for SeShotRec screenshot and screen recording utility.</Description>
-    <Version>1.0.3</Version>
-    <AssemblyVersion>1.0.3.0</AssemblyVersion>
-    <FileVersion>1.0.3.0</FileVersion>
+    <Version>1.0.4</Version>
+    <AssemblyVersion>1.0.4.0</AssemblyVersion>
+    <FileVersion>1.0.4.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

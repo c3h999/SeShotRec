@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Threading;
 using SeShotRec.Capture;
 using SeShotRec.Core.Models;
 using SeShotRec.Core.Services;
@@ -10,6 +11,7 @@ using SeShotRec.UI.Overlay;
 using SeShotRec.UI.Recording;
 using SeShotRec.UI.Settings;
 using SeShotRec.UI.Tray;
+using SeShotRec.UI.Updates;
 
 namespace SeShotRec.Core;
 
@@ -22,11 +24,14 @@ public sealed class AppController : IDisposable
     private readonly FfmpegProcessManager _ffmpegManager;
     private readonly IVideoRecorder _videoRecorder;
     private readonly TrayIconManager _trayIcon;
+    private readonly UpdateService _updateService;
+    private readonly DispatcherTimer _updateCheckTimer;
 
     private AppState _state = AppState.Idle;
     private RecordingFrameWindow? _recordingFrame;
     private RecordingControlBar? _recordingBar;
     private SettingsWindow? _settingsWindow;
+    private UpdateAvailableWindow? _updateWindow;
     private ResultToastWindow? _activeToast;
     private bool _disposed;
 
@@ -39,6 +44,10 @@ public sealed class AppController : IDisposable
         _ffmpegManager = new FfmpegProcessManager();
         _videoRecorder = new FfmpegVideoRecorder(_ffmpegManager);
         _trayIcon = new TrayIconManager(_displayService);
+        _updateService = new UpdateService();
+        _updateCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(12) };
+        _updateCheckTimer.Tick += (_, _) => _ = CheckForUpdatesInBackgroundAsync();
+        _updateCheckTimer.Start();
 
         _hotkeyManager.HotkeyPressed += OnHotkeyPressed;
         _videoRecorder.ErrorOccurred += OnRecorderError;
@@ -53,7 +62,7 @@ public sealed class AppController : IDisposable
 
         RegisterIdleHotkeys(showWarningIfPrintScreenTaken: true);
 
-        // Background housekeeping: remove orphaned temp folders & pre-warm FFmpeg encoder probe
+        // Background housekeeping: remove orphaned temp folders, pre-warm FFmpeg encoder probe, check updates
         _ = Task.Run(async () =>
         {
             FfmpegVideoRecorder.CleanupOrphanedTempDirectories();
@@ -62,7 +71,57 @@ public sealed class AppController : IDisposable
             {
                 await _ffmpegManager.SelectBestVideoEncoderAsync(ffmpeg, EncoderPreference.Auto);
             }
+
+            await Task.Delay(4000);
+            if (!_disposed)
+            {
+                await CheckForUpdatesInBackgroundAsync();
+            }
         });
+    }
+
+    private async Task CheckForUpdatesInBackgroundAsync()
+    {
+        try
+        {
+            UpdateCheckResult result = await _updateService.CheckForUpdateAsync();
+            if (_disposed || result.Status != UpdateCheckStatus.UpdateAvailable || result.Update is null)
+                return;
+
+            ReleaseUpdateInfo release = result.Update;
+            if (_settingsService.IsUpdatePostponed(release.TagName))
+                return;
+
+            await Application.Current.Dispatcher.InvokeAsync(() =>
+            {
+                if (_disposed || _state != AppState.Idle || _updateWindow is not null || _settingsWindow is not null)
+                    return;
+
+                var win = new UpdateAvailableWindow(_updateService, release);
+                _updateWindow = win;
+                win.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(_updateWindow, win))
+                        _updateWindow = null;
+
+                    if (win.Action == UpdateDialogAction.Postpone)
+                    {
+                        _settingsService.PostponeUpdate(release.TagName, TimeSpan.FromDays(3));
+                    }
+                    else if (win.Action == UpdateDialogAction.InstallerLaunched)
+                    {
+                        Dispose();
+                        Application.Current.Shutdown();
+                    }
+                };
+                win.Show();
+                win.Activate();
+            });
+        }
+        catch
+        {
+            // Background update checks never surface errors to the user
+        }
     }
 
     private void RegisterIdleHotkeys(bool showWarningIfPrintScreenTaken)
@@ -411,8 +470,9 @@ public sealed class AppController : IDisposable
             return;
         }
 
+        _settingsService.SyncAutostartFromRegistry();
         string previousFfmpegPath = _settingsService.Current.FfmpegPath;
-        var win = new SettingsWindow(_settingsService.Current, _ffmpegManager);
+        var win = new SettingsWindow(_settingsService.Current, _ffmpegManager, _updateService, _settingsService);
         _settingsWindow = win;
         win.Closed += (_, _) =>
         {
@@ -421,6 +481,12 @@ public sealed class AppController : IDisposable
         };
 
         bool? dialogResult = win.ShowDialog();
+        if (win.UpdateInstallerLaunched)
+        {
+            Dispose();
+            Application.Current.Shutdown();
+            return;
+        }
         if (win.UninstallRequested)
         {
             _ = UninstallAndExitAsync(win.RemoveSettingsOnUninstall);
@@ -487,9 +553,13 @@ public sealed class AppController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _updateCheckTimer.Stop();
+        try { _updateWindow?.Close(); } catch { }
+        _updateWindow = null;
         CloseRecordingUi();
         _hotkeyManager.Dispose();
         _trayIcon.Dispose();
         _videoRecorder.Dispose();
+        _updateService.Dispose();
     }
 }

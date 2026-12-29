@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Win32;
 
 namespace SeShotRec.Setup.Services;
@@ -19,7 +21,28 @@ public sealed class InstallService
     private const string EmbeddedPayloadName = "SeShotRec.Setup.Payload.SeShotRec-app.zip";
     private const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string UninstallRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\SeShotRec";
-    private const string AppVersion = "1.0.2";
+
+    public static string CurrentVersionString
+    {
+        get
+        {
+            Version? v = Assembly.GetExecutingAssembly().GetName().Version;
+            return v is not null ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.0.0";
+        }
+    }
+
+    public static bool IsAutostartEnabledInRegistry()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, writable: false);
+            return key?.GetValue("SeShotRec") is string s && !string.IsNullOrWhiteSpace(s);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static string DefaultInstallDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SeShotRec");
@@ -217,7 +240,7 @@ public sealed class InstallService
         using (RegistryKey uninstallKey = Registry.CurrentUser.CreateSubKey(UninstallRegistryPath))
         {
             uninstallKey.SetValue("DisplayName", "SeShotRec");
-            uninstallKey.SetValue("DisplayVersion", AppVersion);
+            uninstallKey.SetValue("DisplayVersion", CurrentVersionString);
             uninstallKey.SetValue("Publisher", "SeShotRec");
             uninstallKey.SetValue("DisplayIcon", $"\"{exePath}\",0");
             uninstallKey.SetValue("InstallLocation", installDir);
@@ -234,6 +257,41 @@ public sealed class InstallService
                 runKey.SetValue("SeShotRec", $"\"{exePath}\"");
             else
                 runKey.DeleteValue("SeShotRec", throwOnMissingValue: false);
+        }
+
+        SyncAutostartInSettingsFile(enableAutostart);
+    }
+
+    private static void SyncAutostartInSettingsFile(bool enableAutostart)
+    {
+        try
+        {
+            string appDataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "SeShotRec");
+            Directory.CreateDirectory(appDataDir);
+            string settingsPath = Path.Combine(appDataDir, "settings.json");
+
+            JsonObject root;
+            if (File.Exists(settingsPath))
+            {
+                string existing = File.ReadAllText(settingsPath);
+                root = JsonNode.Parse(existing) as JsonObject ?? new JsonObject();
+            }
+            else
+            {
+                root = new JsonObject();
+            }
+
+            root["AutostartWithWindows"] = enableAutostart;
+
+            string tmpPath = settingsPath + ".tmp";
+            File.WriteAllText(tmpPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmpPath, settingsPath, overwrite: true);
+        }
+        catch
+        {
+            // Non-fatal; SeShotRec also syncs from HKCU\Run on startup
         }
     }
 

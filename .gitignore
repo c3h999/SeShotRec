@@ -7,6 +7,7 @@ publish/
 artifacts/
 release/
 src/SeShotRec.Setup/Payload/
+*.exe
 
 # Visual Studio / Rider / VS Code
 .vs/

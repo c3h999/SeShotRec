@@ -174,6 +174,93 @@ public sealed class CoreLogicTests
         Assert.Equal(expected, UninstallerService.IsSafeInstallDirectory(path));
     }
 
+    [Theory]
+    [InlineData("v1.0.4", true, "1.0.4")]
+    [InlineData("1.2.3", true, "1.2.3")]
+    [InlineData("V2.0.0", true, "2.0.0")]
+    [InlineData("v1.0.4-beta.1", false, "0.0.0")]
+    [InlineData("", false, "0.0.0")]
+    [InlineData("invalid", false, "0.0.0")]
+    public void UpdateService_TryParseReleaseVersion_ValidatesTags(string tag, bool expected, string expectedVer)
+    {
+        bool ok = UpdateService.TryParseReleaseVersion(tag, out Version parsed);
+        Assert.Equal(expected, ok);
+        if (expected) Assert.Equal(Version.Parse(expectedVer), parsed);
+    }
+
+    [Theory]
+    [InlineData("https://api.github.com/repos/c3h999/SeShotRec/releases/latest", true)]
+    [InlineData("https://github.com/c3h999/SeShotRec/releases/download/v1.0.4/SeShotRec-Setup-1.0.4-win-x64.exe", true)]
+    [InlineData("https://release-assets.githubusercontent.com/github-production-release-asset/123", true)]
+    [InlineData("http://github.com/c3h999/SeShotRec", false)]
+    [InlineData("https://evil.example.com/SeShotRec-Setup.exe", false)]
+    [InlineData("file:///C:/Windows/System32/cmd.exe", false)]
+    public void UpdateService_IsTrustedReleaseUrl_AllowsOnlyTrustedGitHubHttpsHosts(string url, bool expected)
+    {
+        Assert.Equal(expected, UpdateService.IsTrustedReleaseUrl(url));
+    }
+
+    [Fact]
+    public void UpdateService_ParseLatestReleaseJson_ExtractsSetupInstallerAndIgnoresPrerelease()
+    {
+        const string validJson = """
+        {
+          "tag_name": "v1.0.9",
+          "name": "SeShotRec v1.0.9",
+          "body": "## Что нового\n- Автообновление",
+          "html_url": "https://github.com/c3h999/SeShotRec/releases/tag/v1.0.9",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "SeShotRec-Portable-1.0.9-win-x64.exe",
+              "browser_download_url": "https://github.com/c3h999/SeShotRec/releases/download/v1.0.9/SeShotRec-Portable-1.0.9-win-x64.exe",
+              "size": 78000000
+            },
+            {
+              "name": "SeShotRec-Setup-1.0.9-win-x64.exe",
+              "browser_download_url": "https://github.com/c3h999/SeShotRec/releases/download/v1.0.9/SeShotRec-Setup-1.0.9-win-x64.exe",
+              "size": 150000000
+            }
+          ]
+        }
+        """;
+
+        ReleaseUpdateInfo? info = UpdateService.ParseLatestReleaseJson(validJson);
+        Assert.NotNull(info);
+        Assert.Equal(new Version(1, 0, 9), info!.Version);
+        Assert.Equal("v1.0.9", info.TagName);
+        Assert.Equal("SeShotRec-Setup-1.0.9-win-x64.exe", info.InstallerFileName);
+        Assert.Contains("SeShotRec-Setup-1.0.9-win-x64.exe", info.InstallerDownloadUrl);
+
+        const string draftJson = """{"tag_name":"v1.1.0","draft":true,"prerelease":false,"assets":[]}""";
+        Assert.Null(UpdateService.ParseLatestReleaseJson(draftJson));
+    }
+
+    [Fact]
+    public void SettingsService_PostponeUpdate_PersistsAndChecksExpiry()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"seshotrec_upd_{Guid.NewGuid():N}");
+        string cfgPath = Path.Combine(tempDir, "settings.json");
+        try
+        {
+            var svc = new SettingsService(cfgPath);
+            Assert.False(svc.IsUpdatePostponed("v1.0.9"));
+
+            svc.PostponeUpdate("v1.0.9", TimeSpan.FromDays(3));
+            Assert.True(svc.IsUpdatePostponed("v1.0.9"));
+            Assert.False(svc.IsUpdatePostponed("v1.0.10"));
+
+            var reloaded = new SettingsService(cfgPath);
+            Assert.True(reloaded.IsUpdatePostponed("v1.0.9"));
+            Assert.False(reloaded.IsUpdatePostponed("v1.0.10"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     [Fact]
     public void IconoirIcons_AllRegisteredIconsParseCleanlyInWpf()
     {

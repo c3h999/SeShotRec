@@ -34,6 +34,9 @@ public sealed class AppSettings
     public bool ShowNotifications { get; set; } = true;
     public string FfmpegPath { get; set; } = string.Empty;
 
+    public string PostponedUpdateVersion { get; set; } = string.Empty;
+    public DateTime? PostponedUpdateUntilUtc { get; set; }
+
     public AppSettings Clone() => new()
     {
         ScreenshotsFolder = ScreenshotsFolder,
@@ -55,6 +58,8 @@ public sealed class AppSettings
         AutostartWithWindows = AutostartWithWindows,
         RunAsAdministrator = RunAsAdministrator,
         ShowNotifications = ShowNotifications,
-        FfmpegPath = FfmpegPath
+        FfmpegPath = FfmpegPath,
+        PostponedUpdateVersion = PostponedUpdateVersion,
+        PostponedUpdateUntilUtc = PostponedUpdateUntilUtc
     };
 }

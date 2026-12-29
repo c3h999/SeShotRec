@@ -18,16 +18,18 @@ public sealed class SettingsService
     };
 
     private readonly string _settingsFilePath;
+    private readonly bool _isCustomPath;
 
     public AppSettings Current { get; private set; }
 
     public SettingsService(string? settingsFilePathOverride = null)
     {
-        if (!string.IsNullOrWhiteSpace(settingsFilePathOverride))
+        _isCustomPath = !string.IsNullOrWhiteSpace(settingsFilePathOverride);
+        if (_isCustomPath)
         {
-            string? dir = Path.GetDirectoryName(settingsFilePathOverride);
+            string? dir = Path.GetDirectoryName(settingsFilePathOverride!);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            _settingsFilePath = settingsFilePathOverride;
+            _settingsFilePath = settingsFilePathOverride!;
         }
         else
         {
@@ -39,6 +41,7 @@ public sealed class SettingsService
         }
 
         Current = LoadInternal();
+        SyncAutostartFromRegistry();
         EnsureSaveFoldersExist();
     }
 
@@ -119,6 +122,64 @@ public sealed class SettingsService
         catch
         {
             // Keep in-memory state even if disk write transiently fails
+        }
+    }
+
+    public void PostponeUpdate(string versionTag, TimeSpan duration)
+    {
+        Current.PostponedUpdateVersion = versionTag ?? string.Empty;
+        Current.PostponedUpdateUntilUtc = DateTime.UtcNow.Add(duration);
+
+        try
+        {
+            WriteSettingsAtomically();
+        }
+        catch
+        {
+            // Non-fatal
+        }
+    }
+
+    public bool IsUpdatePostponed(string versionTag)
+    {
+        if (string.IsNullOrWhiteSpace(versionTag)) return false;
+        if (!string.Equals(Current.PostponedUpdateVersion, versionTag, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return Current.PostponedUpdateUntilUtc.HasValue &&
+               DateTime.UtcNow < Current.PostponedUpdateUntilUtc.Value;
+    }
+
+    public void SyncAutostartFromRegistry()
+    {
+        if (_isCustomPath) return;
+
+        bool regEnabled = IsAutostartEnabledInRegistry();
+        if (Current.AutostartWithWindows == regEnabled)
+            return;
+
+        Current.AutostartWithWindows = regEnabled;
+        try
+        {
+            WriteSettingsAtomically();
+        }
+        catch
+        {
+            // Non-fatal
+        }
+    }
+
+    public static bool IsAutostartEnabledInRegistry()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, writable: false);
+            object? value = key?.GetValue(AppRegistryName);
+            return value is string s && !string.IsNullOrWhiteSpace(s);
+        }
+        catch
+        {
+            return false;
         }
     }
 

@@ -16,9 +16,9 @@
     <Product>SeShotRec</Product>
     <Title>SeShotRec — Screenshot &amp; Screen Recorder</Title>
     <Description>Lightweight Lightshot-style screenshot tool and region/fullscreen MP4 recorder with WASAPI system and microphone audio for Windows.</Description>
-    <Version>1.0.3</Version>
-    <AssemblyVersion>1.0.3.0</AssemblyVersion>
-    <FileVersion>1.0.3.0</FileVersion>
+    <Version>1.0.4</Version>
+    <AssemblyVersion>1.0.4.0</AssemblyVersion>
+    <FileVersion>1.0.4.0</FileVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

@@ -21,6 +21,8 @@ public partial class SetupWindow : Window
     {
         InitializeComponent();
         InstallDirBox.Text = InstallService.DefaultInstallDirectory;
+        AutostartCheck.IsChecked = InstallService.IsAutostartEnabledInRegistry();
+        VersionBadgeText.Text = $"v{InstallService.CurrentVersionString}";
 
         SourceInitialized += (_, _) => ApplyDarkTitleBar();
         Loaded += (_, _) => _ = CheckFfmpegAsync();
