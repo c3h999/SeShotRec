@@ -2,21 +2,32 @@
 
 mod overlay;
 mod platform;
+mod recorder;
+mod recording_ui;
 mod toast;
 mod tray;
+mod wasapi;
 
 use overlay::{run_selection_overlay, OverlayOutcome};
 use platform::{
     capture_virtual_screen, copy_image_to_clipboard, is_running_as_administrator,
     open_path_in_shell, save_screenshot_dialog, trim_working_set, try_restart_as_administrator,
-    SingleInstanceGuard, ELEVATED_RESTART_ARG,
+    virtual_screen_bounds, SingleInstanceGuard, ELEVATED_RESTART_ARG,
+};
+use recorder::{cleanup_orphaned_temp_dirs, RecordingOptions, VideoRecorder};
+use recording_ui::{
+    RecordingControlBar, RecordingFrame, REC_ACTION_CANCEL, REC_ACTION_PAUSE_RESUME,
+    REC_ACTION_STOP, WM_REC_ACTION,
 };
 use ssr_core::hotkeys::{try_parse_hotkey, HotkeyAction, MOD_NOREPEAT};
 use ssr_core::image_export::save_frame_to_file;
+use ssr_core::region::CaptureRegion;
 use ssr_core::settings::{to_wide_null, SettingsService};
 use ssr_core::uninstaller::perform_uninstall;
 use ssr_ui::win32_window::{module_handle, register_window_class};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::thread;
 use toast::{show_toast, ToastKind};
 use tray::{
     show_tray_menu, TrayIcon, MENU_ACTION_CAPTURE, MENU_ACTION_EXIT, MENU_ACTION_OPEN_SCREENSHOTS,
@@ -30,18 +41,30 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, MessageBoxW, PostQuitMessage, SetWindowLongPtrW, TranslateMessage,
-    GWLP_USERDATA, HWND_MESSAGE, IDYES, MB_ICONWARNING, MB_YESNO, MSG, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONUP, WM_RBUTTONUP,
+    GetWindowLongPtrW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, SetTimer,
+    SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, IDYES, MB_ICONWARNING,
+    MB_YESNO, MSG, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
 };
 
 const CONTROLLER_CLASS: &str = "SeShotRec_ControllerWindow";
+const TIMER_REC_TICK: usize = 101;
+const WM_FINALIZE_DONE: u32 = 0x8000 + 21;
+
+static FINALIZE_RESULT: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
+
+struct ActiveRecording {
+    recorder: VideoRecorder,
+    frame: Option<RecordingFrame>,
+    bar: Option<RecordingControlBar>,
+}
 
 struct AppController {
     hwnd: HWND,
     settings: SettingsService,
-    _tray: TrayIcon,
+    tray: TrayIcon,
     overlay_active: bool,
+    finalizing: bool,
+    active_recording: Option<ActiveRecording>,
     registered_hotkeys: Vec<i32>,
 }
 
@@ -96,7 +119,7 @@ impl AppController {
     }
 
     fn start_capture_overlay(&mut self) {
-        if self.overlay_active {
+        if self.overlay_active || self.active_recording.is_some() || self.finalizing {
             return;
         }
         self.overlay_active = true;
@@ -119,7 +142,6 @@ impl AppController {
         let mic = self.settings.current.record_microphone;
         let quick_save = self.settings.current.quick_save_on_ctrl_s;
 
-        // Instant audio preference persistence from overlay clicks
         let outcome = run_selection_overlay(
             bounds,
             screen,
@@ -133,32 +155,29 @@ impl AppController {
         );
 
         self.overlay_active = false;
-        // Sync in-memory audio preferences with whatever was persisted during overlay
         let refreshed = SettingsService::load_default();
         self.settings.current.record_system_audio = refreshed.current.record_system_audio;
         self.settings.current.record_microphone = refreshed.current.record_microphone;
 
         match outcome {
             OverlayOutcome::Cancelled => {}
-            OverlayOutcome::Copy { image, .. } => {
-                match copy_image_to_clipboard(&image) {
-                    Ok(()) => {
-                        if self.settings.current.show_notifications {
-                            show_toast(
-                                ToastKind::Success,
-                                "Скриншот скопирован",
-                                &format!("{} × {} px в буфере обмена", image.width, image.height),
-                                None,
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        if self.settings.current.show_notifications {
-                            show_toast(ToastKind::Error, "Ошибка копирования", &e, None);
-                        }
+            OverlayOutcome::Copy { image, .. } => match copy_image_to_clipboard(&image) {
+                Ok(()) => {
+                    if self.settings.current.show_notifications {
+                        show_toast(
+                            ToastKind::Success,
+                            "Скриншот скопирован",
+                            &format!("{} × {} px в буфере обмена", image.width, image.height),
+                            None,
+                        );
                     }
                 }
-            }
+                Err(e) => {
+                    if self.settings.current.show_notifications {
+                        show_toast(ToastKind::Error, "Ошибка копирования", &e, None);
+                    }
+                }
+            },
             OverlayOutcome::Save { image, quick_save, .. } => {
                 let target_path = if quick_save {
                     Some(self.settings.build_screenshot_path(None))
@@ -199,20 +218,152 @@ impl AppController {
                     }
                 }
             }
-            OverlayOutcome::StartRecording { region_px, .. } => {
-                // Stage 4 will attach the live WASAPI + FFmpeg recorder here
-                if self.settings.current.show_notifications {
-                    show_toast(
-                        ToastKind::Video,
-                        "Запись области (Этап 4)",
-                        &format!("Выбрана область {}", region_px),
-                        None,
-                    );
-                }
+            OverlayOutcome::StartRecording {
+                region_px,
+                record_system_audio,
+                record_microphone,
+            } => {
+                self.start_recording(region_px, record_system_audio, record_microphone);
             }
         }
 
-        // Release overlay buffers and hand freed pages back to OS immediately
+        trim_working_set();
+    }
+
+    fn start_recording(&mut self, region_px: CaptureRegion, sys_audio: bool, mic_audio: bool) {
+        if self.active_recording.is_some() || self.finalizing {
+            return;
+        }
+        let bounds = virtual_screen_bounds();
+        let even_region = region_px.to_even_video_region(bounds);
+        let output_path = self.settings.build_video_path();
+
+        let opts = RecordingOptions {
+            region: even_region,
+            output_path,
+            fps: self.settings.current.video_fps,
+            quality: self.settings.current.video_quality,
+            encoder: self.settings.current.encoder_preference,
+            show_cursor: self.settings.current.show_cursor_in_video,
+            record_system_audio: sys_audio,
+            record_microphone: mic_audio,
+            microphone_device_id: self.settings.current.microphone_device_id.clone(),
+        };
+
+        match VideoRecorder::start(opts, &self.settings.current.ffmpeg_path) {
+            Ok(recorder) => {
+                let frame = RecordingFrame::show(even_region);
+                let bar = RecordingControlBar::show(self.hwnd, even_region, sys_audio, mic_audio);
+                self.active_recording = Some(ActiveRecording {
+                    recorder,
+                    frame,
+                    bar,
+                });
+                self.tray.set_tooltip("SeShotRec — Идёт запись видео…");
+                unsafe {
+                    SetTimer(self.hwnd, TIMER_REC_TICK, 250, None);
+                }
+            }
+            Err(err) => {
+                show_toast(ToastKind::Error, "Не удалось начать запись", &err, None);
+            }
+        }
+    }
+
+    fn toggle_pause_recording(&mut self) {
+        let Some(active) = &mut self.active_recording else {
+            return;
+        };
+        if active.recorder.is_paused() {
+            if let Err(err) = active.recorder.resume() {
+                show_toast(ToastKind::Error, "Ошибка продолжения записи", &err, None);
+                return;
+            }
+            if let Some(f) = &mut active.frame {
+                f.set_paused(false);
+            }
+            if let Some(b) = &active.bar {
+                b.update(active.recorder.elapsed().as_secs(), false);
+            }
+            self.tray.set_tooltip("SeShotRec — Идёт запись видео…");
+        } else {
+            active.recorder.pause();
+            if let Some(f) = &mut active.frame {
+                f.set_paused(true);
+            }
+            if let Some(b) = &active.bar {
+                b.update(active.recorder.elapsed().as_secs(), true);
+            }
+            self.tray.set_tooltip("SeShotRec — Запись на паузе");
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        let Some(active) = self.active_recording.take() else {
+            return;
+        };
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_REC_TICK);
+        }
+        drop(active.frame);
+        drop(active.bar);
+
+        self.finalizing = true;
+        self.tray.set_tooltip("SeShotRec — Сохранение видео…");
+        let job = active.recorder.finish_capture();
+        let hwnd_raw = self.hwnd.0 as isize;
+
+        thread::spawn(move || {
+            let res = job.run();
+            if let Ok(mut guard) = FINALIZE_RESULT.lock() {
+                *guard = Some(res);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_FINALIZE_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    fn cancel_recording(&mut self) {
+        let Some(active) = self.active_recording.take() else {
+            return;
+        };
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_REC_TICK);
+        }
+        drop(active.frame);
+        drop(active.bar);
+        active.recorder.cancel();
+        self.tray.set_tooltip("SeShotRec — Скриншот и запись экрана");
+        trim_working_set();
+    }
+
+    fn on_finalize_done(&mut self) {
+        self.finalizing = false;
+        self.tray.set_tooltip("SeShotRec — Скриншот и запись экрана");
+
+        let res = FINALIZE_RESULT.lock().ok().and_then(|mut g| g.take());
+        if let Some(outcome) = res {
+            match outcome {
+                Ok(path) => {
+                    if self.settings.current.show_notifications {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        show_toast(ToastKind::Video, "Видео сохранено", &name, Some(path));
+                    }
+                }
+                Err(err) => {
+                    show_toast(ToastKind::Error, "Ошибка сохранения видео", &err, None);
+                }
+            }
+        }
         trim_working_set();
     }
 
@@ -220,14 +371,12 @@ impl AppController {
         match action {
             MENU_ACTION_CAPTURE => self.start_capture_overlay(),
             MENU_ACTION_RECORD_FULLSCREEN => {
-                if self.settings.current.show_notifications {
-                    show_toast(
-                        ToastKind::Video,
-                        "Запись экрана (Этап 4)",
-                        "Видео-движок WASAPI + FFmpeg подключается на следующем этапе",
-                        None,
-                    );
-                }
+                let bounds = virtual_screen_bounds();
+                self.start_recording(
+                    bounds,
+                    self.settings.current.record_system_audio,
+                    self.settings.current.record_microphone,
+                );
             }
             MENU_ACTION_OPEN_SCREENSHOTS => {
                 self.settings.ensure_save_folders_exist();
@@ -238,7 +387,6 @@ impl AppController {
                 open_path_in_shell(&PathBuf::from(&self.settings.current.videos_folder));
             }
             MENU_ACTION_SETTINGS => {
-                // Stage 5 replaces this with the native Studio Graphite SettingsWindow
                 if self.settings.current.show_notifications {
                     show_toast(
                         ToastKind::Success,
@@ -248,16 +396,23 @@ impl AppController {
                     );
                 }
             }
-            MENU_ACTION_EXIT => unsafe {
-                let _ = DestroyWindow(self.hwnd);
-            },
+            MENU_ACTION_EXIT => {
+                if self.active_recording.is_some() {
+                    self.cancel_recording();
+                }
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
             _ => {}
         }
     }
 }
 
 fn handle_uninstall_cli() {
-    let text = to_wide_null("Удалить SeShotRec с этого компьютера?\nСкриншоты и видео останутся нетронутыми.");
+    let text = to_wide_null(
+        "Удалить SeShotRec с этого компьютера?\nСкриншоты и видео останутся нетронутыми.",
+    );
     let cap = to_wide_null("Удаление SeShotRec");
     let res = unsafe {
         MessageBoxW(
@@ -296,6 +451,8 @@ fn main() {
         return;
     };
 
+    cleanup_orphaned_temp_dirs();
+
     let _ = register_window_class(CONTROLLER_CLASS, Some(controller_wnd_proc));
     let cls = to_wide_null(CONTROLLER_CLASS);
     let hwnd = match unsafe {
@@ -322,8 +479,10 @@ fn main() {
     let mut ctrl = Box::new(AppController {
         hwnd,
         settings,
-        _tray: tray,
+        tray,
         overlay_active: false,
+        finalizing: false,
+        active_recording: None,
         registered_hotkeys: Vec::new(),
     });
     ctrl.register_hotkeys();
@@ -360,9 +519,12 @@ unsafe extern "system" fn controller_wnd_proc(
                             ctrl.start_capture_overlay();
                         }
                         HotkeyAction::RecordFullscreen => {
-                            ctrl.handle_menu_action(MENU_ACTION_RECORD_FULLSCREEN);
+                            if ctrl.active_recording.is_none() {
+                                ctrl.handle_menu_action(MENU_ACTION_RECORD_FULLSCREEN);
+                            }
                         }
-                        HotkeyAction::PauseRecording | HotkeyAction::StopRecording => {}
+                        HotkeyAction::PauseRecording => ctrl.toggle_pause_recording(),
+                        HotkeyAction::StopRecording => ctrl.stop_recording(),
                     }
                 }
                 return LRESULT(0);
@@ -378,6 +540,32 @@ unsafe extern "system" fn controller_wnd_proc(
             }
             WM_MENU_ACTION => {
                 ctrl.handle_menu_action(wparam.0);
+                return LRESULT(0);
+            }
+            WM_REC_ACTION => {
+                match wparam.0 {
+                    REC_ACTION_PAUSE_RESUME => ctrl.toggle_pause_recording(),
+                    REC_ACTION_STOP => ctrl.stop_recording(),
+                    REC_ACTION_CANCEL => ctrl.cancel_recording(),
+                    _ => {}
+                }
+                return LRESULT(0);
+            }
+            WM_TIMER => {
+                if wparam.0 == TIMER_REC_TICK {
+                    if let Some(active) = &ctrl.active_recording {
+                        if let Some(bar) = &active.bar {
+                            bar.update(
+                                active.recorder.elapsed().as_secs(),
+                                active.recorder.is_paused(),
+                            );
+                        }
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_FINALIZE_DONE => {
+                ctrl.on_finalize_done();
                 return LRESULT(0);
             }
             WM_DESTROY => {
