@@ -1,6 +1,6 @@
 # <img src="docs/screenshots/logo.png" alt="SeShotRec" width="32" align="absmiddle" /> SeShotRec
 
-Скриншотер и видеорекордер экрана для Windows 10/11.
+Лёгкий скриншотер и видеорекордер экрана для Windows 10/11 на **Rust + Win32 + Direct2D** (`~0.8 МБ`, `~3 МБ` ОЗУ в фоне).
 
 ![Выделение области и инструменты поверх скриншота](docs/screenshots/overlay.png)
 
@@ -13,8 +13,9 @@
 - Запись видео выделенной области или всего экрана в `MP4 (H.264 + AAC)`:
   - прозрачная для кликов рамка и панель управления, скрытые от захвата (`WDA_EXCLUDEFROMCAPTURE`);
   - пауза и продолжение записи с объединением сегментов;
-  - запись системного звука (WASAPI Loopback) и микрофона с сохранением состояния переключателей;
+  - нативная запись системного звука (`WASAPI Loopback`) и микрофона с сохранением состояния переключателей;
   - выбор 30/60 FPS, качества и аппаратного кодировщика (`NVENC` / `QSV` / `AMF` с фолбэком на `libx264`).
+- Плавный интерфейс Direct2D с синхронизацией по частоте монитора (`DwmFlush` VSync) и 0% нагрузкой на CPU в простое.
 - Раздельные папки сохранения для скриншотов и видео, переназначение горячих клавиш, отключение уведомлений, автозапуск, опциональный запуск с правами администратора, автообновление с GitHub и удаление программы из настроек.
 
 ## Интерфейс
@@ -38,17 +39,16 @@
 
 ## Установка
 
-1. Скачайте **`SeShotRec-Setup-1.0.5-win-x64.exe`** (установщик) или **`SeShotRec-Portable-1.0.5-win-x64.exe`** (без установки) со страницы [Releases](../../releases).
+1. Скачайте **`SeShotRec-Setup-2.0.0-win-x64.exe`** (`~1.3 МБ`, установщик) или **`SeShotRec-Portable-2.0.0-win-x64.exe`** (`~0.8 МБ`, без установки) со страницы [Releases](../../releases).
 2. Для записи видео требуется [FFmpeg](https://ffmpeg.org/) (установщик может поставить его автоматически через `winget`, либо выполните `winget install Gyan.FFmpeg.Essentials`).
 
 ## Сборка из исходников
 
-Требуется Windows 10/11 и [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+Требуется Windows 10/11 и [Rust toolchain (MSVC)](https://rustup.rs/).
 
 ```powershell
-dotnet build SeShotRec.sln --configuration Release
-dotnet test SeShotRec.sln --configuration Release --filter "Category!=Integration"
-.\scripts\build-release.ps1
+cargo test --workspace
+.\scripts\build-release-v2.ps1
 ```
 
 ## Лицензия

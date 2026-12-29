@@ -7,10 +7,12 @@ SeShotRec incorporates or interacts with the following third-party open-source p
 - License: MIT License
 - Copyright (c) 2021 Luca Burgio
 
-## NAudio
-- Source: https://github.com/naudio/NAudio
-- License: MIT License
-- Copyright (c) 2020 Mark Heath
+## Rust Crates
+- `windows` / `windows-core` (Microsoft) — MIT / Apache-2.0
+- `serde` / `serde_json` — MIT / Apache-2.0
+- `png` / `jpeg-encoder` — MIT / Apache-2.0
+- `zstd` (zstd-safe / Facebook Zstandard) — MIT / BSD-3-Clause
+- `winresource` — MIT
 
 ## FFmpeg (External Runtime Dependency)
 - Source: https://ffmpeg.org

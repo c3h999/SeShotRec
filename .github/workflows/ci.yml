@@ -14,16 +14,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
+      - name: Setup Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Restore
-        run: dotnet restore SeShotRec.sln
-
-      - name: Build (Release)
-        run: dotnet build SeShotRec.sln --configuration Release --no-restore
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
 
       - name: Run Unit Tests
-        run: dotnet test SeShotRec.sln --configuration Release --no-build --filter "Category!=Integration"
+        run: cargo test --workspace
+
+      - name: Build Release Binaries
+        run: cargo build --release --workspace

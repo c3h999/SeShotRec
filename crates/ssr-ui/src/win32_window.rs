@@ -25,10 +25,10 @@ use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, LoadCursorW, LoadImageW, PeekMessageW, RegisterClassExW,
-    SetWindowDisplayAffinity, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW,
-    CS_VREDRAW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MSG, PM_REMOVE,
-    ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WNDPROC,
+    DispatchMessageW, GetMessageW, GetSystemMetrics, LoadCursorW, LoadImageW, PeekMessageW,
+    RegisterClassExW, SetWindowDisplayAffinity, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MSG,
+    PM_REMOVE, SM_CXSMICON, SM_CYSMICON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WNDPROC,
 };
 
 pub fn module_handle() -> HMODULE {
@@ -50,10 +50,27 @@ pub fn load_embedded_app_icon() -> HICON {
     }
 }
 
+pub fn load_embedded_app_icon_sized(cx: i32, cy: i32) -> HICON {
+    unsafe {
+        let h = LoadImageW(
+            module_handle(),
+            PCWSTR(1usize as *const u16),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_SHARED,
+        );
+        h.map(|v| HICON(v.0)).unwrap_or_else(|_| load_embedded_app_icon())
+    }
+}
+
 pub fn register_window_class(class_name: &str, wnd_proc: WNDPROC) -> Result<(), String> {
     let name_w = to_wide_null(class_name);
     let hinst = module_handle();
     let icon = load_embedded_app_icon();
+    let sm_w = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64);
+    let sm_h = unsafe { GetSystemMetrics(SM_CYSMICON) }.clamp(16, 64);
+    let icon_sm = load_embedded_app_icon_sized(sm_w, sm_h);
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
 
     let wc = WNDCLASSEXW {
@@ -62,7 +79,7 @@ pub fn register_window_class(class_name: &str, wnd_proc: WNDPROC) -> Result<(), 
         lpfnWndProc: wnd_proc,
         hInstance: hinst.into(),
         hIcon: icon,
-        hIconSm: icon,
+        hIconSm: icon_sm,
         hCursor: cursor,
         lpszClassName: PCWSTR(name_w.as_ptr()),
         ..Default::default()

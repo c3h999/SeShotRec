@@ -13,13 +13,12 @@ use ssr_core::annotations::{
 use ssr_core::image_export::{render_annotated_region, BgraFrame};
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::to_wide_null;
-use ssr_ui::d2d::{create_bitmap_from_bgra, D2dContext};
+use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext};
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
     draw_button_smooth, draw_divider_h, draw_divider_v, draw_panel_surface, draw_text,
-    draw_viewfinder_badge, exp_approach, fill_rounded_rect, stroke_rounded_rect, ButtonStyle,
-    SmoothTracker, UiRect,
+    exp_approach, fill_rounded_rect, stroke_rounded_rect, ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
     module_handle, px_to_dip, register_window_class, run_vsync_modal_loop, window_dpi,
@@ -46,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const OVERLAY_CLASS: &str = "SeShotRec_SelectionOverlay";
+const LOGO_SM_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-sm.png");
 
 pub enum OverlayOutcome {
     Cancelled,
@@ -113,6 +113,7 @@ struct OverlayState {
     ctx: D2dContext,
     rt: ID2D1HwndRenderTarget,
     bg_bitmap: ID2D1Bitmap,
+    logo_bitmap: Option<ID2D1Bitmap>,
     icons: IconCache,
     blur_cache: Vec<Vec<(D2D_RECT_F, D2D1_COLOR_F)>>,
     blur_cache_len: usize,
@@ -216,6 +217,10 @@ where
         return OverlayOutcome::Cancelled;
     };
 
+    let logo_bitmap = decode_png_to_premul_bgra(LOGO_SM_PNG_BYTES)
+        .ok()
+        .and_then(|(w, h, px)| create_bitmap_from_bgra(&base_rt, w, h, &px).ok());
+
     let width_dip = px_to_dip(virtual_bounds.width, dpi);
     let height_dip = px_to_dip(virtual_bounds.height, dpi);
 
@@ -228,6 +233,7 @@ where
         ctx,
         rt,
         bg_bitmap,
+        logo_bitmap,
         icons: IconCache::new(),
         blur_cache: Vec::new(),
         blur_cache_len: 0,
@@ -687,8 +693,24 @@ impl OverlayState {
         let mut x = hint.x + 14.0;
         let cy = hint.y + hint_h * 0.5;
 
-        // Crisp optical-size vector viewfinder emblem (22x22 — razor sharp at any DPI)
-        draw_viewfinder_badge(rt, &self.ctx, UiRect::new(x, cy - 11.0, 22.0, 22.0));
+        // Crisp optical-size Obsidian Monolith SSR badge (48px source rendered at 22x22)
+        if let Some(bmp) = &self.logo_bitmap {
+            let dest = D2D_RECT_F {
+                left: x,
+                top: cy - 11.0,
+                right: x + 22.0,
+                bottom: cy + 11.0,
+            };
+            unsafe {
+                rt.DrawBitmap(
+                    bmp,
+                    Some(&dest),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
         x += 32.0;
 
         let t1 = "Выделите область мышью";

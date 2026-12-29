@@ -1,13 +1,13 @@
 use crate::platform::primary_work_area;
 use ssr_core::settings::to_wide_null;
-use ssr_ui::d2d::D2dContext;
+use ssr_ui::d2d::{decode_png_to_premul_bgra, D2dContext};
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
     draw_button_smooth, draw_divider_h, draw_panel_surface, ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
-    dip_to_px, load_embedded_app_icon, module_handle, px_to_dip, register_window_class,
+    dip_to_px, load_embedded_app_icon_sized, module_handle, px_to_dip, register_window_class,
     window_dpi, LayeredSurface, VsyncPacer,
 };
 use std::cell::RefCell;
@@ -53,6 +53,9 @@ pub enum TrayVisualState {
     Paused,
 }
 
+const TRAY_REC_PNG: &[u8] = include_bytes!("../../../assets/tray-recording.png");
+const TRAY_PAUSED_PNG: &[u8] = include_bytes!("../../../assets/tray-paused.png");
+
 pub struct TrayIcon {
     hwnd: HWND,
     id: u32,
@@ -60,23 +63,23 @@ pub struct TrayIcon {
     icon_recording: HICON,
     icon_paused: HICON,
     current_icon: HICON,
-    owns_custom_icons: bool,
+    owns_rec_icon: bool,
+    owns_paused_icon: bool,
     added: bool,
 }
 
 impl TrayIcon {
     pub fn new(hwnd: HWND) -> Self {
         let sz = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64);
-        let idle = create_optical_tray_icon(sz, TrayVisualState::Idle);
-        let rec = create_optical_tray_icon(sz, TrayVisualState::Recording);
-        let paused = create_optical_tray_icon(sz, TrayVisualState::Paused);
-
-        let (icon_idle, icon_recording, icon_paused, owns) = match (idle, rec, paused) {
-            (Some(i), Some(r), Some(p)) => (i, r, p, true),
-            _ => {
-                let fallback = load_embedded_app_icon();
-                (fallback, fallback, fallback, false)
-            }
+        // Idle loads the exact pre-rendered 16/20/24/32px Obsidian Monolith SSR frame from SeShotRec.ico (LR_SHARED)
+        let icon_idle = load_embedded_app_icon_sized(sz, sz);
+        let (icon_recording, owns_rec_icon) = match create_hicon_from_png(TRAY_REC_PNG, sz) {
+            Some(h) => (h, true),
+            None => (icon_idle, false),
+        };
+        let (icon_paused, owns_paused_icon) = match create_hicon_from_png(TRAY_PAUSED_PNG, sz) {
+            Some(h) => (h, true),
+            None => (icon_idle, false),
         };
 
         let mut tray = Self {
@@ -86,7 +89,8 @@ impl TrayIcon {
             icon_recording,
             icon_paused,
             current_icon: icon_idle,
-            owns_custom_icons: owns,
+            owns_rec_icon,
+            owns_paused_icon,
             added: false,
         };
         tray.add("SeShotRec — Скриншот и запись экрана");
@@ -145,102 +149,68 @@ impl Drop for TrayIcon {
             }
             self.added = false;
         }
-        if self.owns_custom_icons {
-            unsafe {
-                let _ = DestroyIcon(self.icon_idle);
+        unsafe {
+            if self.owns_rec_icon {
                 let _ = DestroyIcon(self.icon_recording);
+            }
+            if self.owns_paused_icon {
                 let _ = DestroyIcon(self.icon_paused);
             }
         }
     }
 }
 
-/// Renders an ultra-crisp, pixel-grid-aligned optical-size tray icon (Option 1):
-/// 4 bright satin titanium corner brackets (`#F3F4F6`) with a 1px dark contrast halo
-/// (legible on both dark & light Windows taskbars) + crisp center lens dot
-/// (crimson in Idle, vivid pulsing red in Recording, warm amber in Paused).
-fn create_optical_tray_icon(size: i32, state: TrayVisualState) -> Option<HICON> {
-    let s = size.max(16) as usize;
-    let mut bgra = vec![0u8; s * s * 4];
+/// Decodes an embedded compact Obsidian Monolith PNG (`tray-recording.png` / `tray-paused.png`),
+/// area-resamples to `size x size` in premultiplied space, and converts to a crisp 32-bit `HICON`.
+fn create_hicon_from_png(png_bytes: &[u8], size: i32) -> Option<HICON> {
+    let (src_w, src_h, src_bgra) = decode_png_to_premul_bgra(png_bytes).ok()?;
+    let dst = size.max(16) as usize;
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let mut bgra = vec![0u8; dst * dst * 4];
 
-    let set_px = |buf: &mut [u8], x: i32, y: i32, r: u8, g: u8, b: u8, a: u8| {
-        if x < 0 || y < 0 || x >= s as i32 || y >= s as i32 {
-            return;
-        }
-        let idx = ((y as usize) * s + (x as usize)) * 4;
-        // Alpha-over blend in straight alpha
-        let src_a = a as f32 / 255.0;
-        let dst_a = buf[idx + 3] as f32 / 255.0;
-        let out_a = src_a + dst_a * (1.0 - src_a);
-        if out_a > 0.001 {
-            let out_b = (b as f32 * src_a + buf[idx] as f32 * dst_a * (1.0 - src_a)) / out_a;
-            let out_g = (g as f32 * src_a + buf[idx + 1] as f32 * dst_a * (1.0 - src_a)) / out_a;
-            let out_r = (r as f32 * src_a + buf[idx + 2] as f32 * dst_a * (1.0 - src_a)) / out_a;
-            buf[idx] = out_b.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 1] = out_g.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 2] = out_r.round().clamp(0.0, 255.0) as u8;
-            buf[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
-    };
+    for y in 0..dst {
+        let sy0 = (y as f32 * sh as f32) / dst as f32;
+        let sy1 = ((y + 1) as f32 * sh as f32) / dst as f32;
+        let iy0 = (sy0.floor() as usize).min(sh - 1);
+        let iy1 = (sy1.ceil() as usize).clamp(iy0 + 1, sh);
+        for x in 0..dst {
+            let sx0 = (x as f32 * sw as f32) / dst as f32;
+            let sx1 = ((x + 1) as f32 * sw as f32) / dst as f32;
+            let ix0 = (sx0.floor() as usize).min(sw - 1);
+            let ix1 = (sx1.ceil() as usize).clamp(ix0 + 1, sw);
 
-    // Grid metrics proportional to icon size (exact integer pixels on 16/20/24/32px!)
-    let pad = ((s as f32) * 0.06).round() as i32; // 1px on 16px, 2px on 32px
-    let thick = ((s as f32) / 8.0).round().max(2.0) as i32; // 2px on 16px, 3px on 24px, 4px on 32px
-    let arm = ((s as f32) * 0.34).round().max(5.0) as i32; // 5px on 16px, 8px on 24px, 11px on 32px
-    let max_c = s as i32 - 1 - pad;
-
-    // 1. Subtle dark rounded backing squircle so brackets & dot pop on light AND dark taskbars
-    let cx = (s as f32 - 1.0) * 0.5;
-    let cy = (s as f32 - 1.0) * 0.5;
-    let half = (s as f32) * 0.5 - 0.5;
-    let corner_r = (s as f32) * 0.24;
-    for y in 0..s as i32 {
-        for x in 0..s as i32 {
-            let dx = (x as f32 - cx).abs() - (half - corner_r);
-            let dy = (y as f32 - cy).abs() - (half - corner_r);
-            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - corner_r;
-            if dist <= 0.5 {
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                set_px(&mut bgra, x, y, 0x16, 0x18, 0x1E, (cov * 235.0) as u8);
+            let (mut sb, mut sg, mut sr, mut sa, mut wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for iy in iy0..iy1 {
+                let wy = ((iy + 1) as f32).min(sy1) - (iy as f32).max(sy0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                for ix in ix0..ix1 {
+                    let wx = ((ix + 1) as f32).min(sx1) - (ix as f32).max(sx0);
+                    let w = wx * wy;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let idx = (iy * sw + ix) * 4;
+                    sb += src_bgra[idx] as f32 * w;
+                    sg += src_bgra[idx + 1] as f32 * w;
+                    sr += src_bgra[idx + 2] as f32 * w;
+                    sa += src_bgra[idx + 3] as f32 * w;
+                    wsum += w;
+                }
             }
-        }
-    }
-
-    // 2. Four crisp satin-white corner viewfinder brackets (exact pixel-aligned rectangles)
-    let fill_rect = |buf: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32| {
-        for yy in y0..=y1 {
-            for xx in x0..=x1 {
-                set_px(buf, xx, yy, 0xF3, 0xF4, 0xF6, 255);
-            }
-        }
-    };
-    let b_pad = pad + 1;
-    let b_max = max_c - 1;
-    // Top-left
-    fill_rect(&mut bgra, b_pad, b_pad, b_pad + arm - 1, b_pad + thick - 1);
-    fill_rect(&mut bgra, b_pad, b_pad, b_pad + thick - 1, b_pad + arm - 1);
-    // Top-right
-    fill_rect(&mut bgra, b_max - arm + 1, b_pad, b_max, b_pad + thick - 1);
-    fill_rect(&mut bgra, b_max - thick + 1, b_pad, b_max, b_pad + arm - 1);
-    // Bottom-left
-    fill_rect(&mut bgra, b_pad, b_max - thick + 1, b_pad + arm - 1, b_max);
-    fill_rect(&mut bgra, b_pad, b_max - arm + 1, b_pad + thick - 1, b_max);
-    // Bottom-right
-    fill_rect(&mut bgra, b_max - arm + 1, b_max - thick + 1, b_max, b_max);
-    fill_rect(&mut bgra, b_max - thick + 1, b_max - arm + 1, b_max, b_max);
-
-    // 3. Crisp center lens/status dot (anti-aliased SDF circle)
-    let (dr, dg, db, radius) = match state {
-        TrayVisualState::Idle => (0xE6u8, 0x45u8, 0x55u8, (s as f32) * 0.195),
-        TrayVisualState::Recording => (0xFFu8, 0x3Bu8, 0x4Eu8, (s as f32) * 0.235),
-        TrayVisualState::Paused => (0xECu8, 0xB8u8, 0x45u8, (s as f32) * 0.22),
-    };
-    for y in 0..s as i32 {
-        for x in 0..s as i32 {
-            let d = (x as f32 - cx).hypot(y as f32 - cy) - radius;
-            if d < 0.75 {
-                let cov = ((0.75 - d) / 1.5).clamp(0.0, 1.0);
-                set_px(&mut bgra, x, y, dr, dg, db, (cov * 255.0) as u8);
+            if wsum > 0.0 {
+                let a = (sa / wsum).clamp(0.0, 255.0);
+                let out = (y * dst + x) * 4;
+                if a > 0.5 {
+                    // Un-premultiply for Win32 32-bit DIB HICON
+                    let inv = 255.0 / a;
+                    bgra[out] = ((sb / wsum) * inv).round().clamp(0.0, 255.0) as u8;
+                    bgra[out + 1] = ((sg / wsum) * inv).round().clamp(0.0, 255.0) as u8;
+                    bgra[out + 2] = ((sr / wsum) * inv).round().clamp(0.0, 255.0) as u8;
+                    bgra[out + 3] = a.round() as u8;
+                }
             }
         }
     }
