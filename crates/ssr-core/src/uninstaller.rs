@@ -208,9 +208,13 @@ mod tests {
 
     #[test]
     fn safe_install_dir_blocks_roots_and_dev_repos() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root");
         assert!(!is_safe_install_directory(Path::new(r"C:\")));
-        assert!(!is_safe_install_directory(Path::new(r"D:\SeShotRec"))); // has Cargo.toml / .git
-        assert!(!is_safe_install_directory(Path::new(r"D:\SeShotRec\target\release\SeShotRec")));
+        assert!(!is_safe_install_directory(workspace_root)); // has Cargo.toml / .git
+        assert!(!is_safe_install_directory(&workspace_root.join(r"target\release\SeShotRec")));
         assert!(!is_safe_install_directory(Path::new(r"C:\Users\test\OtherApp")));
         assert!(is_safe_install_directory(Path::new(
             r"C:\Users\test\AppData\Local\Programs\SeShotRec"
