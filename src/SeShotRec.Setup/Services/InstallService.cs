@@ -19,7 +19,7 @@ public sealed class InstallService
     private const string EmbeddedPayloadName = "SeShotRec.Setup.Payload.SeShotRec-app.zip";
     private const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string UninstallRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\SeShotRec";
-    private const string AppVersion = "1.0.1";
+    private const string AppVersion = "1.0.2";
 
     public static string DefaultInstallDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SeShotRec");

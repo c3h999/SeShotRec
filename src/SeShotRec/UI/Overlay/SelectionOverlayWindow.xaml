@@ -122,15 +122,15 @@
                        Visibility="Collapsed"
                        IsHitTestVisible="False"/>
 
-            <!-- 8 refined rounded resize handles -->
-            <Rectangle x:Name="HandleNW" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleN"  Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleNE" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleE"  Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleSE" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleS"  Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleSW" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
-            <Rectangle x:Name="HandleW"  Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <!-- 8 refined rounded resize handles (above panels in Z-order) -->
+            <Rectangle x:Name="HandleNW" Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleN"  Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleNE" Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleE"  Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleSE" Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleS"  Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleSW" Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <Rectangle x:Name="HandleW"  Panel.ZIndex="10" Width="9" Height="9" RadiusX="2.5" RadiusY="2.5" Fill="#FFF5F6F8" Stroke="#FF4B505E" StrokeThickness="1.5" Visibility="Collapsed" IsHitTestVisible="False"/>
 
             <!-- Dimension badge (physical pixels) -->
             <Border x:Name="DimensionBadge"
@@ -323,17 +323,6 @@
                         </StackPanel>
                     </Button>
 
-                    <!-- Copy screenshot -->
-                    <Button x:Name="CopyBtn"
-                            Style="{StaticResource LabeledToolbarButtonStyle}"
-                            ToolTip="Копировать скриншот в буфер обмена (Ctrl+C)"
-                            Click="CopyBtn_Click">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <controls:LucideIcon Kind="copy" Size="14" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                            <TextBlock Text="Копировать" VerticalAlignment="Center" Padding="0,0,0,1"/>
-                        </StackPanel>
-                    </Button>
-
                     <!-- Save screenshot -->
                     <Button x:Name="SaveBtn"
                             Style="{StaticResource LabeledToolbarButtonStyle}"
@@ -342,6 +331,17 @@
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <controls:LucideIcon Kind="save" Size="14" VerticalAlignment="Center" Margin="0,0,7,0"/>
                             <TextBlock Text="Сохранить" VerticalAlignment="Center" Padding="0,0,0,1"/>
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Copy screenshot -->
+                    <Button x:Name="CopyBtn"
+                            Style="{StaticResource LabeledToolbarButtonStyle}"
+                            ToolTip="Копировать скриншот в буфер обмена (Ctrl+C)"
+                            Click="CopyBtn_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <controls:LucideIcon Kind="copy" Size="14" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="Копировать" VerticalAlignment="Center" Padding="0,0,0,1"/>
                         </StackPanel>
                     </Button>
 

@@ -268,6 +268,9 @@ public partial class SelectionOverlayWindow : Window
 
         if (_dragMode == DragMode.None)
         {
+            if (IsPointerOverVisibleToolbar())
+                return;
+
             UpdateHoverCursor(pos);
             return;
         }
@@ -410,24 +413,44 @@ public partial class SelectionOverlayWindow : Window
         _selection = new Rect(x1, y1, Math.Max(4, x2 - x1), Math.Max(4, y2 - y1));
     }
 
+    private bool IsPointerOverVisibleToolbar() =>
+        (ActionToolbar.Visibility == Visibility.Visible && ActionToolbar.IsMouseOver) ||
+        (DrawingToolbar.Visibility == Visibility.Visible && DrawingToolbar.IsMouseOver) ||
+        (ColorPalettePopup.Visibility == Visibility.Visible && ColorPalettePopup.IsMouseOver);
+
     private DragMode HitTestHandles(Point pos)
     {
-        const double r = 8.0;
+        const double r = 11.0;
+        const double edge = 5.5;
         var s = _selection;
 
         bool Near(double px, double py) => Math.Abs(pos.X - px) <= r && Math.Abs(pos.Y - py) <= r;
 
+        // 4 corners take highest priority
         if (Near(s.Left, s.Top)) return DragMode.ResizingNW;
         if (Near(s.Right, s.Top)) return DragMode.ResizingNE;
         if (Near(s.Right, s.Bottom)) return DragMode.ResizingSE;
         if (Near(s.Left, s.Bottom)) return DragMode.ResizingSW;
 
+        // 4 edge midpoints
         double midX = s.Left + s.Width / 2;
         double midY = s.Top + s.Height / 2;
         if (Near(midX, s.Top)) return DragMode.ResizingN;
         if (Near(s.Right, midY)) return DragMode.ResizingE;
         if (Near(midX, s.Bottom)) return DragMode.ResizingS;
         if (Near(s.Left, midY)) return DragMode.ResizingW;
+
+        // Full border edges for effortless resizing anywhere along a side
+        if (pos.X >= s.Left + r && pos.X <= s.Right - r)
+        {
+            if (Math.Abs(pos.Y - s.Top) <= edge) return DragMode.ResizingN;
+            if (Math.Abs(pos.Y - s.Bottom) <= edge) return DragMode.ResizingS;
+        }
+        if (pos.Y >= s.Top + r && pos.Y <= s.Bottom - r)
+        {
+            if (Math.Abs(pos.X - s.Left) <= edge) return DragMode.ResizingW;
+            if (Math.Abs(pos.X - s.Right) <= edge) return DragMode.ResizingE;
+        }
 
         return DragMode.None;
     }
@@ -548,7 +571,7 @@ public partial class SelectionOverlayWindow : Window
 
         double aw = RootGrid.ActualWidth;
         double ah = RootGrid.ActualHeight;
-        const double gap = 10;
+        const double gap = 18;
 
         // Horizontal Action Bar: prefer below selection (right-aligned, or centered if wider than selection)
         Size actSize = ActionToolbar.DesiredSize;
