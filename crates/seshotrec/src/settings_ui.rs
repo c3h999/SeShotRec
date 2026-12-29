@@ -36,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, SetForegroundWindow,
+    GetMessageW, GetWindowLongPtrW, PostMessageW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, MSG,
     SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN, WS_CAPTION,
@@ -112,6 +112,7 @@ struct SettingsState {
     fixed_hits: Vec<(HitId, UiRect)>,
     hovered: Option<HitId>,
     pressed: Option<HitId>,
+    closed: bool,
     outcome: SettingsOutcome,
 }
 
@@ -207,6 +208,7 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         fixed_hits: Vec::new(),
         hovered: None,
         pressed: None,
+        closed: false,
         outcome: SettingsOutcome::Cancelled,
     });
 
@@ -218,7 +220,7 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         let _ = InvalidateRect(hwnd, None, false);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -805,7 +807,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                PostQuitMessage(0);
+                st.closed = true;
                 return LRESULT(0);
             }
             _ => {}

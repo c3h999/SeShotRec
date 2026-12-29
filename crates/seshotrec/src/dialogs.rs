@@ -32,7 +32,7 @@ use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, SetForegroundWindow,
+    GetMessageW, GetWindowLongPtrW, PostMessageW, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, SW_SHOW, WM_CLOSE,
     WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
     WS_CAPTION, WS_EX_APPWINDOW, WS_SYSMENU,
@@ -66,6 +66,7 @@ struct UninstState {
     confirm_rect: UiRect,
     hovered: Option<UninstHit>,
     pressed: Option<UninstHit>,
+    closed: bool,
     result: Option<bool>,
 }
 
@@ -143,6 +144,7 @@ pub fn show_confirm_uninstall_dialog() -> Option<bool> {
         confirm_rect: UiRect::new(w_dip - 20.0 - 118.0, h_dip - 20.0 - 36.0, 118.0, 36.0),
         hovered: None,
         pressed: None,
+        closed: false,
         result: None,
     });
 
@@ -154,7 +156,7 @@ pub fn show_confirm_uninstall_dialog() -> Option<bool> {
         let _ = InvalidateRect(hwnd, None, false);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -340,7 +342,7 @@ unsafe extern "system" fn uninst_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                PostQuitMessage(0);
+                st.closed = true;
                 return LRESULT(0);
             }
             _ => {}
@@ -390,6 +392,7 @@ struct UpdateState {
     update_rect: UiRect,
     hovered: Option<UpdHit>,
     pressed: Option<UpdHit>,
+    closed: bool,
     outcome: UpdateDialogOutcome,
 }
 
@@ -486,6 +489,7 @@ pub fn show_update_available_dialog(info: ReleaseUpdateInfo) -> UpdateDialogOutc
         update_rect: UiRect::new(w_dip - 20.0 - 150.0, btn_y, 150.0, 36.0),
         hovered: None,
         pressed: None,
+        closed: false,
         outcome: UpdateDialogOutcome::Closed,
     });
 
@@ -497,7 +501,7 @@ pub fn show_update_available_dialog(info: ReleaseUpdateInfo) -> UpdateDialogOutc
         let _ = InvalidateRect(hwnd, None, false);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -781,7 +785,7 @@ unsafe extern "system" fn update_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                PostQuitMessage(0);
+                st.closed = true;
                 return LRESULT(0);
             }
             _ => {}

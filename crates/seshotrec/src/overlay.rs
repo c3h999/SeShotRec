@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, LoadCursorW, PostQuitMessage, SetCursor, SetForegroundWindow,
+    GetWindowLongPtrW, LoadCursorW, SetCursor, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_HAND,
     IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_SHOW, WM_DESTROY,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
@@ -142,6 +142,7 @@ struct OverlayState {
     pressed: Option<UiHit>,
     last_mouse: (f32, f32),
 
+    closed: bool,
     outcome: Option<OverlayOutcome>,
 }
 
@@ -241,6 +242,7 @@ where
         hovered: None,
         pressed: None,
         last_mouse: (0.0, 0.0),
+        closed: false,
         outcome: None,
     });
 
@@ -251,9 +253,9 @@ where
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        // Modal message loop strictly scoped to this overlay session
+        // Modal message loop scoped strictly to this overlay (never posts WM_QUIT to main loop)
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -1400,7 +1402,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                PostQuitMessage(0);
+                st.closed = true;
                 return LRESULT(0);
             }
             WM_NCDESTROY => {
