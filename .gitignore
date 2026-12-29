@@ -6,8 +6,11 @@
 publish/
 artifacts/
 release/
+target/
 src/SeShotRec.Setup/Payload/
+crates/seshotrec-setup/payload/
 *.exe
+*.zst
 
 # Visual Studio / Rider / VS Code
 .vs/
