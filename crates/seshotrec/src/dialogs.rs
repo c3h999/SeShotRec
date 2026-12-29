@@ -9,11 +9,13 @@ use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_card, draw_divider_h, draw_icon_badge, draw_progress_bar, draw_text,
-    draw_toggle_switch, fill_rounded_rect, stroke_rounded_rect, ButtonStyle, UiRect,
+    draw_button_smooth, draw_card, draw_divider_h, draw_icon_badge, draw_progress_bar, draw_text,
+    draw_toggle_switch_animated, exp_approach, fill_rounded_rect, stroke_rounded_rect, ButtonStyle,
+    SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
-    apply_dark_titlebar, dip_to_px, module_handle, px_to_dip, register_window_class, window_dpi,
+    apply_dark_titlebar, dip_to_px, module_handle, px_to_dip, register_window_class,
+    run_vsync_modal_loop, window_dpi,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -29,11 +31,10 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, SWP_NOZORDER,
+    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
@@ -44,7 +45,7 @@ const UPDATE_DLG_CLASS: &str = "SeShotRec_UpdateAvailableDlg";
 // 1. Confirm Uninstall Dialog (matches ConfirmUninstallWindow.xaml 1-to-1)
 // ============================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum UninstHit {
     ToggleSettings,
     Cancel,
@@ -60,11 +61,15 @@ struct UninstState {
     h_dip: f32,
 
     remove_settings: bool,
+    switch_t: f32,
     toggle_rect: UiRect,
     cancel_rect: UiRect,
     confirm_rect: UiRect,
     hovered: Option<UninstHit>,
     pressed: Option<UninstHit>,
+    smooth: SmoothTracker<UninstHit>,
+    needs_anim: bool,
+    dirty: bool,
     closed: bool,
     result: Option<bool>,
 }
@@ -119,12 +124,16 @@ pub fn show_confirm_uninstall_dialog() -> Option<bool> {
         dpi,
         w_dip,
         h_dip,
-        remove_settings: true, // Matches IsChecked="True" in ConfirmUninstallWindow.xaml
+        remove_settings: true,
+        switch_t: 1.0,
         toggle_rect: UiRect::new(22.0, 140.0, w_dip - 44.0, 62.0),
         cancel_rect: UiRect::new(w_dip - 22.0 - 110.0 - 10.0 - 104.0, footer_y + 14.0, 104.0, 34.0),
         confirm_rect: UiRect::new(w_dip - 22.0 - 110.0, footer_y + 14.0, 110.0, 34.0),
         hovered: None,
         pressed: None,
+        smooth: SmoothTracker::new(),
+        needs_anim: false,
+        dirty: true,
         closed: false,
         result: None,
     });
@@ -136,11 +145,20 @@ pub fn show_confirm_uninstall_dialog() -> Option<bool> {
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        let mut msg = MSG::default();
-        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        run_vsync_modal_loop(
+            || (*ptr).closed,
+            || (*ptr).needs_anim || (*ptr).dirty,
+            |dt| {
+                let st = &mut *ptr;
+                let mut active = st.smooth.step(st.hovered, st.pressed, dt);
+                let (ns, sm) = exp_approach(st.switch_t, if st.remove_settings { 1.0 } else { 0.0 }, 22.0, dt, 0.004);
+                st.switch_t = ns;
+                active |= sm;
+                st.needs_anim = active;
+                st.render();
+                st.dirty = false;
+            },
+        );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
 
@@ -182,18 +200,18 @@ impl UninstState {
             draw_card(&rt, self.toggle_rect);
             draw_text(&rt, &self.ctx, UiRect::new(self.toggle_rect.x + 14.0, self.toggle_rect.y + 11.0, self.toggle_rect.w - 76.0, 20.0), "Удалить также файл настроек", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
             draw_text(&rt, &self.ctx, UiRect::new(self.toggle_rect.x + 14.0, self.toggle_rect.y + 32.0, self.toggle_rect.w - 76.0, 18.0), "Очистит папку %AppData%\\SeShotRec", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
-            draw_toggle_switch(
+            draw_toggle_switch_animated(
                 &rt,
                 UiRect::new(self.toggle_rect.right() - 56.0, self.toggle_rect.y + 16.0, 44.0, 30.0),
-                self.remove_settings,
+                self.switch_t,
                 self.hovered == Some(UninstHit::ToggleSettings),
             );
 
             // Footer (`CardBg`)
             fill_rounded_rect(&rt, UiRect::new(0.0, footer_y, self.w_dip, 62.0), 0.0, theme::CARD_BG);
             draw_divider_h(&rt, 0.0, self.w_dip, footer_y + 0.5);
-            draw_button(&rt, &self.ctx, &mut self.icons, self.cancel_rect, None, "Отмена", ButtonStyle::Secondary, self.hovered == Some(UninstHit::Cancel), self.pressed == Some(UninstHit::Cancel), true, false);
-            draw_button(&rt, &self.ctx, &mut self.icons, self.confirm_rect, Some(IconName::Trash), "Удалить", ButtonStyle::RecordDanger, self.hovered == Some(UninstHit::Confirm), self.pressed == Some(UninstHit::Confirm), true, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, self.cancel_rect, None, "Отмена", ButtonStyle::Secondary, self.smooth.hover_t(UninstHit::Cancel), self.smooth.press_t(UninstHit::Cancel), true, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, self.confirm_rect, Some(IconName::Trash), "Удалить", ButtonStyle::RecordDanger, self.smooth.hover_t(UninstHit::Confirm), self.smooth.press_t(UninstHit::Confirm), true, false);
 
             let _ = rt.EndDraw(None, None);
         }
@@ -221,7 +239,8 @@ unsafe extern "system" fn uninst_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 let h = st.hit(x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                 }
                 return LRESULT(0);
             }
@@ -229,7 +248,8 @@ unsafe extern "system" fn uninst_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
                 st.pressed = st.hit(x, y);
-                let _ = InvalidateRect(hwnd, None, false);
+                st.needs_anim = true;
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -252,7 +272,8 @@ unsafe extern "system" fn uninst_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                         }
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.needs_anim = true;
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_CLOSE => {
@@ -283,7 +304,7 @@ pub enum UpdateDialogOutcome {
     LaunchedInstaller,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum UpdHit {
     OpenGithub,
     Postpone,
@@ -311,6 +332,10 @@ struct UpdateState {
     update_rect: UiRect,
     hovered: Option<UpdHit>,
     pressed: Option<UpdHit>,
+    smooth: SmoothTracker<UpdHit>,
+    display_pct: f32,
+    needs_anim: bool,
+    dirty: bool,
     closed: bool,
     outcome: UpdateDialogOutcome,
 }
@@ -391,6 +416,10 @@ pub fn show_update_available_dialog(info: ReleaseUpdateInfo) -> UpdateDialogOutc
         update_rect: UiRect::new(w_dip - 22.0 - 122.0, btn_y, 122.0, 34.0),
         hovered: None,
         pressed: None,
+        smooth: SmoothTracker::new(),
+        display_pct: 0.0,
+        needs_anim: false,
+        dirty: true,
         closed: false,
         outcome: UpdateDialogOutcome::Closed,
     });
@@ -402,11 +431,23 @@ pub fn show_update_available_dialog(info: ReleaseUpdateInfo) -> UpdateDialogOutc
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        let mut msg = MSG::default();
-        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        run_vsync_modal_loop(
+            || (*ptr).closed,
+            || (*ptr).needs_anim || (*ptr).dirty,
+            |dt| {
+                let st = &mut *ptr;
+                let mut active = st.smooth.step(st.hovered, st.pressed, dt);
+                if st.downloading {
+                    let target = (st.progress.load(Ordering::Relaxed) as f32) / 1000.0;
+                    let (np, mp) = exp_approach(st.display_pct, target, 14.0, dt, 0.002);
+                    st.display_pct = np;
+                    active |= mp;
+                }
+                st.needs_anim = active;
+                st.render();
+                st.dirty = false;
+            },
+        );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
 
@@ -497,7 +538,7 @@ impl UpdateState {
             draw_text(&rt, &self.ctx, UiRect::new(notes_card.x + 16.0, notes_card.y + 38.0, notes_card.w - 32.0, notes_card.h - 48.0), notes, &self.ctx.font_12, theme::TEXT_SECONDARY, false, true);
 
             // Download progress or error banner
-            let pct = (self.progress.load(Ordering::Relaxed) as f32) / 1000.0;
+            let pct = self.display_pct;
             if self.downloading {
                 let dl_card = UiRect::new(22.0, notes_card.bottom() + 12.0, self.w_dip - 44.0, 52.0);
                 draw_card(&rt, dl_card);
@@ -515,9 +556,9 @@ impl UpdateState {
             // Footer (`CardBg`)
             fill_rounded_rect(&rt, UiRect::new(0.0, footer_y, self.w_dip, 62.0), 0.0, theme::CARD_BG);
             draw_divider_h(&rt, 0.0, self.w_dip, footer_y + 0.5);
-            draw_button(&rt, &self.ctx, &mut self.icons, self.github_rect, Some(IconName::OpenNewWindow), "На GitHub", ButtonStyle::Ghost, self.hovered == Some(UpdHit::OpenGithub), self.pressed == Some(UpdHit::OpenGithub), true, false);
-            draw_button(&rt, &self.ctx, &mut self.icons, self.postpone_rect, None, "Отложить", ButtonStyle::Secondary, self.hovered == Some(UpdHit::Postpone), self.pressed == Some(UpdHit::Postpone), !self.downloading, false);
-            draw_button(&rt, &self.ctx, &mut self.icons, self.update_rect, Some(IconName::CloudDownload), if self.downloading { "Загрузка…" } else { "Обновить" }, ButtonStyle::PrimarySatin, self.hovered == Some(UpdHit::UpdateNow), self.pressed == Some(UpdHit::UpdateNow), !self.downloading, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, self.github_rect, Some(IconName::OpenNewWindow), "На GitHub", ButtonStyle::Ghost, self.smooth.hover_t(UpdHit::OpenGithub), self.smooth.press_t(UpdHit::OpenGithub), true, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, self.postpone_rect, None, "Отложить", ButtonStyle::Secondary, self.smooth.hover_t(UpdHit::Postpone), self.smooth.press_t(UpdHit::Postpone), !self.downloading, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, self.update_rect, Some(IconName::CloudDownload), if self.downloading { "Загрузка…" } else { "Обновить" }, ButtonStyle::PrimarySatin, self.smooth.hover_t(UpdHit::UpdateNow), self.smooth.press_t(UpdHit::UpdateNow), !self.downloading, false);
 
             let _ = rt.EndDraw(None, None);
         }
@@ -536,7 +577,8 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 return LRESULT(0);
             }
             WM_DL_PROGRESS => {
-                let _ = InvalidateRect(hwnd, None, false);
+                st.needs_anim = true;
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_DL_FINISHED => {
@@ -561,7 +603,7 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                         }
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && !st.downloading => {
@@ -574,7 +616,8 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 let h = st.hit(x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                 }
                 return LRESULT(0);
             }
@@ -582,7 +625,8 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
                 st.pressed = st.hit(x, y);
-                let _ = InvalidateRect(hwnd, None, false);
+                st.needs_anim = true;
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -602,7 +646,8 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                         }
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.needs_anim = true;
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_CLOSE => {

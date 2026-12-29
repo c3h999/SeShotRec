@@ -7,8 +7,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, COLORREF, HMODULE, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmFlush, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
@@ -25,8 +25,9 @@ use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    LoadCursorW, LoadImageW, RegisterClassExW, SetWindowDisplayAffinity, UpdateLayeredWindow,
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
+    DispatchMessageW, GetMessageW, LoadCursorW, LoadImageW, PeekMessageW, RegisterClassExW,
+    SetWindowDisplayAffinity, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW,
+    CS_VREDRAW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MSG, PM_REMOVE,
     ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WNDPROC,
 };
 
@@ -258,6 +259,104 @@ impl Drop for LayeredSurface {
                 let _ = DeleteDC(self.hdc);
             }
         }
+    }
+}
+
+/// Synchronizes cleanly with the Windows DWM compositor VBlank (60 / 120 / 144 / 240 Hz native!).
+pub fn wait_vblank() {
+    unsafe {
+        if DwmFlush().is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    }
+}
+
+/// Native monitor-refresh-rate modal event + animation loop.
+/// - While `needs_frame()` is true: drains input via `PeekMessageW`, advances animations with exact `dt`,
+///   renders immediately, and locks pacing to `DwmFlush()` (silky 60/120/144/240 FPS with zero stutter).
+/// - When idle (`!needs_frame()`): sleeps inside `GetMessageW` at 0.0% CPU.
+pub fn run_vsync_modal_loop<C, N, S>(mut is_closed: C, mut needs_frame: N, mut step_and_render: S)
+where
+    C: FnMut() -> bool,
+    N: FnMut() -> bool,
+    S: FnMut(f32),
+{
+    let mut msg = MSG::default();
+    let mut last_tick = std::time::Instant::now();
+
+    unsafe {
+        while !is_closed() {
+            if needs_frame() {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                    if is_closed() {
+                        return;
+                    }
+                }
+                let now = std::time::Instant::now();
+                let dt = (now - last_tick).as_secs_f32().clamp(0.001, 0.05);
+                last_tick = now;
+                step_and_render(dt);
+                wait_vblank();
+            } else {
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                last_tick = std::time::Instant::now();
+                if !is_closed() && needs_frame() {
+                    step_and_render(0.008);
+                }
+            }
+        }
+    }
+}
+
+/// On-demand DWM VSync pacer for non-modal windows (TrayMenu, Toast, RecordingControlBar).
+/// Posts `tick_msg` to `hwnd` once per monitor refresh while active; exits immediately when stopped (0% idle CPU).
+pub struct VsyncPacer {
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl VsyncPacer {
+    pub fn start(hwnd: HWND, tick_msg: u32) -> Self {
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = active.clone();
+        let raw = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            while flag.load(std::sync::atomic::Ordering::Relaxed) {
+                wait_vblank();
+                if !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                unsafe {
+                    if windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        HWND(raw as *mut _),
+                        tick_msg,
+                        windows::Win32::Foundation::WPARAM(0),
+                        windows::Win32::Foundation::LPARAM(0),
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        Self { active }
+    }
+
+    pub fn stop(&self) {
+        self.active
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for VsyncPacer {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

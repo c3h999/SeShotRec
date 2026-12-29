@@ -1,6 +1,8 @@
 use crate::d2d::{set_layout_alignment, D2dContext};
 use crate::iconoir::{IconCache, IconName};
 use crate::theme;
+use std::collections::HashMap;
+use std::hash::Hash;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
@@ -133,6 +135,81 @@ pub fn draw_card(rt: &ID2D1RenderTarget, rect: UiRect) {
     stroke_rounded_rect(rt, rect, theme::RADIUS_CARD, theme::HAIRLINE_BORDER, 1.0);
 }
 
+/// Frame-rate-independent exponential smoothing (`1 - exp(-speed * dt)`).
+/// Returns `(new_value, still_moving)` so callers can sleep at 0% CPU once settled.
+#[inline]
+pub fn exp_approach(current: f32, target: f32, speed: f32, dt: f32, eps: f32) -> (f32, bool) {
+    let diff = target - current;
+    if diff.abs() <= eps {
+        (target, false)
+    } else {
+        let factor = 1.0 - (-speed * dt.clamp(0.001, 0.05)).exp();
+        (current + diff * factor, true)
+    }
+}
+
+/// Tracks smooth `0..1` hover and press interpolation per widget ID at native monitor Hz.
+pub struct SmoothTracker<K: Eq + Hash + Copy> {
+    hover: HashMap<K, f32>,
+    press: HashMap<K, f32>,
+}
+
+impl<K: Eq + Hash + Copy> Default for SmoothTracker<K> {
+    fn default() -> Self {
+        Self {
+            hover: HashMap::new(),
+            press: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Eq + Hash + Copy> SmoothTracker<K> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn hover_t(&self, key: K) -> f32 {
+        self.hover.get(&key).copied().unwrap_or(0.0)
+    }
+
+    #[inline]
+    pub fn press_t(&self, key: K) -> f32 {
+        self.press.get(&key).copied().unwrap_or(0.0)
+    }
+
+    /// Advances all active hover/press states by `dt` seconds. Returns `true` if any transition is still active.
+    pub fn step(&mut self, hovered: Option<K>, pressed: Option<K>, dt: f32) -> bool {
+        if let Some(h) = hovered {
+            self.hover.entry(h).or_insert(0.0);
+        }
+        if let Some(p) = pressed {
+            self.press.entry(p).or_insert(0.0);
+        }
+
+        let mut active = false;
+        self.hover.retain(|&k, v| {
+            let target = if hovered == Some(k) { 1.0 } else { 0.0 };
+            let (nv, moving) = exp_approach(*v, target, 24.0, dt, 0.004);
+            *v = nv;
+            if moving {
+                active = true;
+            }
+            nv > 0.004 || target > 0.5
+        });
+        self.press.retain(|&k, v| {
+            let target = if pressed == Some(k) { 1.0 } else { 0.0 };
+            let (nv, moving) = exp_approach(*v, target, 34.0, dt, 0.004);
+            *v = nv;
+            if moving {
+                active = true;
+            }
+            nv > 0.004 || target > 0.5
+        });
+        active
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_button(
     rt: &ID2D1RenderTarget,
@@ -147,14 +224,45 @@ pub fn draw_button(
     enabled: bool,
     align_left: bool,
 ) {
-    let (bg, border, fg) = button_colors(style, hovered && enabled, pressed && enabled, enabled);
+    draw_button_smooth(
+        rt,
+        ctx,
+        icons,
+        rect,
+        icon,
+        label,
+        style,
+        if hovered { 1.0 } else { 0.0 },
+        if pressed { 1.0 } else { 0.0 },
+        enabled,
+        align_left,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_button_smooth(
+    rt: &ID2D1RenderTarget,
+    ctx: &D2dContext,
+    icons: &mut IconCache,
+    rect: UiRect,
+    icon: Option<IconName>,
+    label: &str,
+    style: ButtonStyle,
+    hover_t: f32,
+    press_t: f32,
+    enabled: bool,
+    align_left: bool,
+) {
+    let ht = if enabled { hover_t.clamp(0.0, 1.0) } else { 0.0 };
+    let pt = if enabled { press_t.clamp(0.0, 1.0) } else { 0.0 };
+    let (bg, border, fg) = button_colors_smooth(style, ht, pt, enabled);
 
     let mut old_transform = Matrix3x2::identity();
-    let did_scale = pressed && enabled;
+    let did_scale = pt > 0.005;
     if did_scale {
         let cx = rect.x + rect.w * 0.5;
         let cy = rect.y + rect.h * 0.5;
-        let s = 0.97f32;
+        let s = 1.0 - 0.032 * pt; // smooth 1.0 -> 0.968 tactile press
         unsafe {
             rt.GetTransform(&mut old_transform);
             let m = Matrix3x2 {
@@ -230,10 +338,10 @@ pub fn draw_button(
     }
 }
 
-fn button_colors(
+fn button_colors_smooth(
     style: ButtonStyle,
-    hovered: bool,
-    pressed: bool,
+    ht: f32,
+    pt: f32,
     enabled: bool,
 ) -> (D2D1_COLOR_F, D2D1_COLOR_F, D2D1_COLOR_F) {
     let dim = |mut c: D2D1_COLOR_F| -> D2D1_COLOR_F {
@@ -245,83 +353,46 @@ fn button_colors(
 
     match style {
         ButtonStyle::PrimarySatin => {
-            let bg = if pressed {
-                theme::PRIMARY_CTA_PRESSED
-            } else if hovered {
-                theme::PRIMARY_CTA_HOVER
-            } else {
-                theme::PRIMARY_CTA_BG
-            };
+            let base = lerp_color(theme::PRIMARY_CTA_BG, theme::PRIMARY_CTA_HOVER, ht);
+            let bg = lerp_color(base, theme::PRIMARY_CTA_PRESSED, pt);
             (dim(bg), theme::TRANSPARENT, dim(theme::PRIMARY_CTA_FG))
         }
         ButtonStyle::Secondary => {
-            let bg = if pressed {
-                theme::PRESSED_BG
-            } else if hovered {
-                theme::HOVER_BG
-            } else {
-                theme::CONTROL_BG
-            };
-            let border = if hovered { theme::INPUT_BORDER } else { theme::PANEL_BORDER };
+            let base = lerp_color(theme::CONTROL_BG, theme::HOVER_BG, ht);
+            let bg = lerp_color(base, theme::PRESSED_BG, pt);
+            let border = lerp_color(theme::PANEL_BORDER, theme::INPUT_BORDER, ht);
             (dim(bg), dim(border), dim(theme::TEXT_PRIMARY))
         }
         ButtonStyle::Ghost => {
-            let bg = if pressed {
-                theme::PRESSED_BG
-            } else if hovered {
-                theme::HOVER_BG
-            } else {
-                theme::TRANSPARENT
-            };
+            let base = lerp_color(theme::TRANSPARENT, theme::HOVER_BG, ht);
+            let bg = lerp_color(base, theme::PRESSED_BG, pt);
             (bg, theme::TRANSPARENT, dim(theme::TEXT_PRIMARY))
         }
-        ButtonStyle::ActivePill => (
-            dim(theme::ACTIVE_PILL_BG),
-            dim(theme::ACTIVE_PILL_BORDER),
-            dim(theme::TEXT_PRIMARY),
-        ),
+        ButtonStyle::ActivePill => {
+            let bg = lerp_color(theme::ACTIVE_PILL_BG, theme::PRESSED_BG, ht * 0.5);
+            (dim(bg), dim(theme::ACTIVE_PILL_BORDER), dim(theme::TEXT_PRIMARY))
+        }
         ButtonStyle::RecordDanger => {
-            let bg = if pressed {
-                theme::RECORD_ROSE_PRESSED
-            } else if hovered {
-                theme::RECORD_ROSE_HOVER
-            } else {
-                theme::RECORD_ROSE
-            };
+            let base = lerp_color(theme::RECORD_ROSE, theme::RECORD_ROSE_HOVER, ht);
+            let bg = lerp_color(base, theme::RECORD_ROSE_PRESSED, pt);
             (dim(bg), theme::TRANSPARENT, dim(theme::WHITE))
         }
         ButtonStyle::DangerSubtle => {
-            let bg = if hovered || pressed {
-                theme::RECORD_SUBTLE_HOVER
-            } else {
-                theme::RECORD_SUBTLE_BG
-            };
+            let bg = lerp_color(theme::RECORD_SUBTLE_BG, theme::RECORD_SUBTLE_HOVER, ht.max(pt));
             (dim(bg), dim(theme::RECORD_SUBTLE_BORDER), dim(theme::RECORD_TEXT))
         }
         ButtonStyle::AudioActive => {
-            let bg = if hovered || pressed {
-                theme::SUCCESS_SUBTLE_HOVER
-            } else {
-                theme::SUCCESS_SUBTLE_BG
-            };
+            let bg = lerp_color(theme::SUCCESS_SUBTLE_BG, theme::SUCCESS_SUBTLE_HOVER, ht.max(pt));
             (dim(bg), dim(theme::SUCCESS_SUBTLE_BORDER), dim(theme::SUCCESS_TEXT))
         }
         ButtonStyle::AudioMuted => {
-            let bg = if pressed {
-                theme::PRESSED_BG
-            } else if hovered {
-                theme::HOVER_BG
-            } else {
-                theme::TRANSPARENT
-            };
-            (bg, theme::TRANSPARENT, dim(theme::TEXT_MUTED))
+            let base = lerp_color(theme::TRANSPARENT, theme::HOVER_BG, ht);
+            let bg = lerp_color(base, theme::PRESSED_BG, pt);
+            let fg = lerp_color(theme::TEXT_MUTED, theme::TEXT_SECONDARY, ht);
+            (bg, theme::TRANSPARENT, dim(fg))
         }
         ButtonStyle::PauseAmber => {
-            let bg = if hovered || pressed {
-                theme::PAUSE_SUBTLE_HOVER
-            } else {
-                theme::PAUSE_SUBTLE_BG
-            };
+            let bg = lerp_color(theme::PAUSE_SUBTLE_BG, theme::PAUSE_SUBTLE_HOVER, ht.max(pt));
             (dim(bg), dim(theme::PAUSE_SUBTLE_BORDER), dim(theme::PAUSE_TEXT))
         }
     }

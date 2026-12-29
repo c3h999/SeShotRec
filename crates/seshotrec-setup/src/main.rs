@@ -16,13 +16,13 @@ use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_card, draw_divider_h, draw_icon_badge, draw_progress_bar, draw_status_pill,
-    draw_text, draw_text_field, draw_toggle_switch_animated, fill_rounded_rect, stroke_rounded_rect,
-    ButtonStyle, UiRect,
+    draw_button_smooth, draw_card, draw_divider_h, draw_icon_badge, draw_progress_bar,
+    draw_status_pill, draw_text, draw_text_field, draw_toggle_switch_animated, exp_approach,
+    fill_rounded_rect, stroke_rounded_rect, ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
     apply_dark_titlebar, dip_to_px, module_handle, pick_folder_dialog, px_to_dip,
-    register_window_class, window_dpi,
+    register_window_class, run_vsync_modal_loop, window_dpi,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -37,21 +37,19 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    GWLP_USERDATA, MSG, SPI_GETWORKAREA, SWP_NOZORDER, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    GWLP_USERDATA, SPI_GETWORKAREA, SWP_NOZORDER, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_TIMER, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const SETUP_CLASS: &str = "SeShotRec_SetupWindow";
 const WM_INSTALL_PROGRESS: u32 = 0x8000 + 50;
 const WM_INSTALL_DONE: u32 = 0x8000 + 51;
-const TIMER_SETUP_ANIM: usize = 401;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SetupHit {
     BrowseDir,
     ToggleDesktop,
@@ -87,7 +85,10 @@ struct SetupState {
     phase: Phase,
     switch_anim: [f32; 5],
     display_pct: f32,
-    anim_running: bool,
+    smooth: SmoothTracker<SetupHit>,
+    needs_anim: bool,
+    dirty: bool,
+    closed: bool,
 
     progress_state: Arc<Mutex<(u32, String)>>,
     result_slot: Arc<Mutex<Option<Result<PathBuf, String>>>>,
@@ -180,7 +181,10 @@ fn main() {
             1.0,
         ],
         display_pct: 0.0,
-        anim_running: false,
+        smooth: SmoothTracker::new(),
+        needs_anim: false,
+        dirty: true,
+        closed: false,
         options: default_opts,
         ffmpeg_path,
         launch_after_install: true,
@@ -201,26 +205,28 @@ fn main() {
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        run_vsync_modal_loop(
+            || (*ptr).closed,
+            || (*ptr).needs_anim || (*ptr).dirty,
+            |dt| {
+                let st = &mut *ptr;
+                st.step_anim(dt);
+                st.render();
+                st.dirty = false;
+            },
+        );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
 }
 
 impl SetupState {
-    fn ensure_anim(&mut self, hwnd: HWND) {
-        if !self.anim_running {
-            self.anim_running = true;
-            unsafe {
-                SetTimer(hwnd, TIMER_SETUP_ANIM, 15, None);
-            }
-        }
+    fn mark_anim(&mut self) {
+        self.needs_anim = true;
+        self.dirty = true;
     }
 
-    fn tick_anim(&mut self, hwnd: HWND) {
+    fn step_anim(&mut self, dt: f32) {
+        let mut active = self.smooth.step(self.hovered, self.pressed, dt);
         let targets = [
             if self.options.create_desktop_shortcut { 1.0 } else { 0.0 },
             if self.options.create_start_menu_shortcut { 1.0 } else { 0.0 },
@@ -228,35 +234,18 @@ impl SetupState {
             if self.options.install_ffmpeg_if_missing { 1.0 } else { 0.0 },
             if self.launch_after_install { 1.0 } else { 0.0 },
         ];
-        let mut active = false;
         for i in 0..5 {
-            let d = targets[i] - self.switch_anim[i];
-            if d.abs() > 0.01 {
-                self.switch_anim[i] += d * 0.32;
-                active = true;
-            } else {
-                self.switch_anim[i] = targets[i];
-            }
+            let (nv, mv) = exp_approach(self.switch_anim[i], targets[i], 22.0, dt, 0.004);
+            self.switch_anim[i] = nv;
+            active |= mv;
         }
         if self.phase == Phase::Installing {
             let target_pct = self.progress_state.lock().map(|g| g.0 as f32).unwrap_or(0.0);
-            let dp = target_pct - self.display_pct;
-            if dp.abs() > 0.2 {
-                self.display_pct += dp * 0.18;
-                active = true;
-            } else {
-                self.display_pct = target_pct;
-            }
+            let (np, mp) = exp_approach(self.display_pct, target_pct, 12.0, dt, 0.15);
+            self.display_pct = np;
+            active |= mp;
         }
-        if !active && self.anim_running {
-            self.anim_running = false;
-            unsafe {
-                let _ = KillTimer(hwnd, TIMER_SETUP_ANIM);
-            }
-        }
-        unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
+        self.needs_anim = active;
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<SetupHit> {
@@ -311,23 +300,23 @@ impl SetupState {
             }
             SetupHit::ToggleDesktop if self.phase == Phase::Configure => {
                 self.options.create_desktop_shortcut = !self.options.create_desktop_shortcut;
-                self.ensure_anim(hwnd);
+                self.mark_anim();
             }
             SetupHit::ToggleStartMenu if self.phase == Phase::Configure => {
                 self.options.create_start_menu_shortcut = !self.options.create_start_menu_shortcut;
-                self.ensure_anim(hwnd);
+                self.mark_anim();
             }
             SetupHit::ToggleAutostart if self.phase == Phase::Configure => {
                 self.options.enable_autostart = !self.options.enable_autostart;
-                self.ensure_anim(hwnd);
+                self.mark_anim();
             }
             SetupHit::ToggleFfmpeg if self.phase == Phase::Configure && self.ffmpeg_path.is_none() => {
                 self.options.install_ffmpeg_if_missing = !self.options.install_ffmpeg_if_missing;
-                self.ensure_anim(hwnd);
+                self.mark_anim();
             }
             SetupHit::ToggleLaunchAfter if self.phase == Phase::Done => {
                 self.launch_after_install = !self.launch_after_install;
-                self.ensure_anim(hwnd);
+                self.mark_anim();
             }
             SetupHit::Install if self.phase == Phase::Configure || self.phase == Phase::Error => {
                 self.start_install(hwnd);
@@ -389,7 +378,7 @@ impl SetupState {
                     let field_r = UiRect::new(inner_x, y + 58.0, inner_w - 120.0, 34.0);
                     draw_text_field(&rt, &self.ctx, field_r, &self.options.install_dir.to_string_lossy(), "", false, false);
                     let browse_r = UiRect::new(inner_x + inner_w - 112.0, y + 58.0, 112.0, 34.0);
-                    draw_button(&rt, &self.ctx, &mut self.icons, browse_r, Some(IconName::Folder), "Обзор…", ButtonStyle::Secondary, self.hovered == Some(SetupHit::BrowseDir), self.pressed == Some(SetupHit::BrowseDir), true, false);
+                    draw_button_smooth(&rt, &self.ctx, &mut self.icons, browse_r, Some(IconName::Folder), "Обзор…", ButtonStyle::Secondary, self.smooth.hover_t(SetupHit::BrowseDir), self.smooth.press_t(SetupHit::BrowseDir), true, false);
                     self.hits.push((SetupHit::BrowseDir, browse_r));
                     y += c1_h + 16.0;
 
@@ -471,13 +460,13 @@ impl SetupState {
             let btn_y = footer_y + 14.0;
             if self.phase == Phase::Done {
                 let fin_r = UiRect::new(self.w_dip - 22.0 - 118.0, btn_y, 118.0, 34.0);
-                draw_button(&rt, &self.ctx, &mut self.icons, fin_r, Some(IconName::Check), "Готово", ButtonStyle::PrimarySatin, self.hovered == Some(SetupHit::Finish), self.pressed == Some(SetupHit::Finish), true, false);
+                draw_button_smooth(&rt, &self.ctx, &mut self.icons, fin_r, Some(IconName::Check), "Готово", ButtonStyle::PrimarySatin, self.smooth.hover_t(SetupHit::Finish), self.smooth.press_t(SetupHit::Finish), true, false);
                 self.hits.push((SetupHit::Finish, fin_r));
             } else {
                 let inst_r = UiRect::new(self.w_dip - 22.0 - 138.0, btn_y, 138.0, 34.0);
                 let cancel_r = UiRect::new(inst_r.x - 10.0 - 108.0, btn_y, 108.0, 34.0);
-                draw_button(&rt, &self.ctx, &mut self.icons, cancel_r, None, "Отмена", ButtonStyle::Secondary, self.hovered == Some(SetupHit::Cancel), self.pressed == Some(SetupHit::Cancel), self.phase != Phase::Installing, false);
-                draw_button(&rt, &self.ctx, &mut self.icons, inst_r, Some(IconName::Download), if self.phase == Phase::Installing { "Установка…" } else { "Установить" }, ButtonStyle::PrimarySatin, self.hovered == Some(SetupHit::Install), self.pressed == Some(SetupHit::Install), self.phase != Phase::Installing, false);
+                draw_button_smooth(&rt, &self.ctx, &mut self.icons, cancel_r, None, "Отмена", ButtonStyle::Secondary, self.smooth.hover_t(SetupHit::Cancel), self.smooth.press_t(SetupHit::Cancel), self.phase != Phase::Installing, false);
+                draw_button_smooth(&rt, &self.ctx, &mut self.icons, inst_r, Some(IconName::Download), if self.phase == Phase::Installing { "Установка…" } else { "Установить" }, ButtonStyle::PrimarySatin, self.smooth.hover_t(SetupHit::Install), self.smooth.press_t(SetupHit::Install), self.phase != Phase::Installing, false);
                 self.hits.push((SetupHit::Cancel, cancel_r));
                 self.hits.push((SetupHit::Install, inst_r));
             }
@@ -498,13 +487,8 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 let _ = ValidateRect(hwnd, None);
                 return LRESULT(0);
             }
-            WM_TIMER if wparam.0 == TIMER_SETUP_ANIM => {
-                st.tick_anim(hwnd);
-                return LRESULT(0);
-            }
             WM_INSTALL_PROGRESS => {
-                st.ensure_anim(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_INSTALL_DONE => {
@@ -521,7 +505,7 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                         }
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && st.phase != Phase::Installing => {
@@ -534,7 +518,7 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 let h = st.hit(x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.mark_anim();
                 }
                 return LRESULT(0);
             }
@@ -542,7 +526,7 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
                 st.pressed = st.hit(x, y);
-                let _ = InvalidateRect(hwnd, None, false);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -553,7 +537,7 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                         st.handle_click(hwnd, h);
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_CLOSE => {
@@ -563,8 +547,7 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                let _ = KillTimer(hwnd, TIMER_SETUP_ANIM);
-                PostQuitMessage(0);
+                st.closed = true;
                 return LRESULT(0);
             }
             _ => {}

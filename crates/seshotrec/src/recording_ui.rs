@@ -10,13 +10,14 @@ use ssr_ui::d2d::D2dContext;
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_divider_v, draw_panel_surface, draw_text, fill_rounded_rect,
-    stroke_rounded_rect, ButtonStyle, UiRect,
+    draw_button_smooth, draw_divider_v, draw_panel_surface, draw_text, fill_rounded_rect,
+    stroke_rounded_rect, ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
     dip_to_px, exclude_from_capture, module_handle, px_to_dip, register_window_class, window_dpi,
-    LayeredSurface,
+    LayeredSurface, VsyncPacer,
 };
+use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
@@ -40,6 +41,7 @@ pub const REC_ACTION_CANCEL: usize = 3;
 
 const FRAME_CLASS: &str = "SeShotRec_RecordingFrame";
 const BAR_CLASS: &str = "SeShotRec_RecordingControlBar";
+const WM_BAR_VSYNC: u32 = 0x8000 + 63;
 
 // ============================================================
 // 1. Click-through Recording Frame
@@ -151,7 +153,7 @@ unsafe extern "system" fn frame_wnd_proc(
 // 2. Draggable Recording Control Bar
 // ============================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum BarHit {
     PauseResume,
     Stop,
@@ -177,6 +179,9 @@ struct BarState {
 
     hovered: Option<BarHit>,
     pressed: Option<BarHit>,
+    smooth: SmoothTracker<BarHit>,
+    last_tick: Instant,
+    pacer: Option<VsyncPacer>,
     tracking_mouse: bool,
     dragging: bool,
     drag_offset: POINT,
@@ -261,6 +266,9 @@ impl RecordingControlBar {
             cancel_rect,
             hovered: None,
             pressed: None,
+            smooth: SmoothTracker::new(),
+            last_tick: Instant::now(),
+            pacer: None,
             tracking_mouse: false,
             dragging: false,
             drag_offset: POINT::default(),
@@ -269,7 +277,7 @@ impl RecordingControlBar {
         let ptr = Box::into_raw(state);
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
-            render_bar(hwnd, &mut *ptr, Some(POINT { x: x_px, y: y_px }));
+            render_bar(hwnd, &mut *ptr, Some(POINT { x: x_px, y: y_px }), 0.008);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
 
@@ -284,7 +292,7 @@ impl RecordingControlBar {
                 if st.elapsed_secs != elapsed_secs || st.paused != paused {
                     st.elapsed_secs = elapsed_secs;
                     st.paused = paused;
-                    render_bar(self.hwnd, st, None);
+                    render_bar(self.hwnd, st, None, 0.0);
                 }
             }
         }
@@ -299,7 +307,20 @@ impl Drop for RecordingControlBar {
     }
 }
 
-fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>) {
+fn ensure_bar_pacer(hwnd: HWND, st: &mut BarState) {
+    if st.pacer.is_none() {
+        st.last_tick = Instant::now();
+        st.pacer = Some(VsyncPacer::start(hwnd, WM_BAR_VSYNC));
+    }
+}
+
+fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>, dt: f32) {
+    if dt > 0.0 {
+        let active = st.smooth.step(st.hovered, st.pressed, dt);
+        if !active {
+            st.pacer = None;
+        }
+    }
     let panel = st.panel_rect;
     let pause_rect = st.pause_rect;
     let stop_rect = st.stop_rect;
@@ -311,8 +332,7 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>) {
     let res_text = &st.resolution_text;
     let sys_audio = st.sys_audio;
     let mic_audio = st.mic_audio;
-    let hovered = st.hovered;
-    let pressed = st.pressed;
+    let smooth = &st.smooth;
     let ctx = &st.ctx;
     let icons = &mut st.icons;
 
@@ -399,33 +419,23 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>) {
         draw_divider_v(&rt, pause_rect.x - 8.0, panel.y + 11.0, panel.bottom() - 11.0);
 
         // Pause / Resume button
-        draw_button(
-            &rt,
-            ctx,
-            icons,
-            pause_rect,
+        draw_button_smooth(
+            &rt, ctx, icons, pause_rect,
             Some(if paused { IconName::Play } else { IconName::Pause }),
             if paused { "Продолжить" } else { "Пауза" },
             if paused { ButtonStyle::PauseAmber } else { ButtonStyle::Secondary },
-            hovered == Some(BarHit::PauseResume),
-            pressed == Some(BarHit::PauseResume),
-            true,
-            false,
+            smooth.hover_t(BarHit::PauseResume),
+            smooth.press_t(BarHit::PauseResume),
+            true, false,
         );
 
         // Stop button (filled white square icon matching v1.0.5 recording-and-tray.png 1-to-1)
-        draw_button(
-            &rt,
-            ctx,
-            icons,
-            stop_rect,
-            None,
-            "",
+        draw_button_smooth(
+            &rt, ctx, icons, stop_rect, None, "",
             ButtonStyle::RecordDanger,
-            hovered == Some(BarHit::Stop),
-            pressed == Some(BarHit::Stop),
-            true,
-            false,
+            smooth.hover_t(BarHit::Stop),
+            smooth.press_t(BarHit::Stop),
+            true, false,
         );
         fill_rounded_rect(
             &rt,
@@ -434,33 +444,18 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>) {
             theme::WHITE,
         );
         draw_text(
-            &rt,
-            ctx,
+            &rt, ctx,
             UiRect::new(stop_rect.x + 31.0, stop_rect.y, stop_rect.w - 36.0, stop_rect.h),
-            "Стоп",
-            &ctx.font_12_semi,
-            theme::WHITE,
-            false,
-            false,
+            "Стоп", &ctx.font_12_semi, theme::WHITE, false, false,
         );
 
         // Cancel button
-        draw_button(
-            &rt,
-            ctx,
-            icons,
-            cancel_rect,
-            Some(IconName::Trash),
-            "Отмена",
-            if hovered == Some(BarHit::Cancel) {
-                ButtonStyle::DangerSubtle
-            } else {
-                ButtonStyle::Ghost
-            },
-            hovered == Some(BarHit::Cancel),
-            pressed == Some(BarHit::Cancel),
-            true,
-            false,
+        let ch = smooth.hover_t(BarHit::Cancel);
+        let cp = smooth.press_t(BarHit::Cancel);
+        draw_button_smooth(
+            &rt, ctx, icons, cancel_rect, Some(IconName::Trash), "Отмена",
+            if ch > 0.05 || cp > 0.05 { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost },
+            ch, cp, true, false,
         );
     });
 }
@@ -488,17 +483,21 @@ unsafe extern "system" fn bar_wnd_proc(
     if !ptr.is_null() {
         let st = &mut *ptr;
         match msg {
+            WM_BAR_VSYNC => {
+                let now = Instant::now();
+                let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+                st.last_tick = now;
+                render_bar(hwnd, st, None, dt);
+                return LRESULT(0);
+            }
             WM_MOUSEMOVE => {
                 if st.dragging {
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        pt.x - st.drag_offset.x,
-                        pt.y - st.drag_offset.y,
-                        0,
-                        0,
+                        hwnd, None,
+                        pt.x - st.drag_offset.x, pt.y - st.drag_offset.y,
+                        0, 0,
                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                     return LRESULT(0);
@@ -518,7 +517,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 let h = bar_hit_test(st, x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    render_bar(hwnd, st, None);
+                    ensure_bar_pacer(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -527,7 +526,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 if st.hovered.is_some() || st.pressed.is_some() {
                     st.hovered = None;
                     st.pressed = None;
-                    render_bar(hwnd, st, None);
+                    ensure_bar_pacer(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -536,7 +535,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
                 if let Some(h) = bar_hit_test(st, x, y) {
                     st.pressed = Some(h);
-                    render_bar(hwnd, st, None);
+                    ensure_bar_pacer(hwnd, st);
                 } else if st.panel_rect.contains(x, y) {
                     let mut cur = POINT::default();
                     let mut rc = RECT::default();
@@ -570,10 +569,11 @@ unsafe extern "system" fn bar_wnd_proc(
                         let _ = PostMessageW(st.owner_hwnd, WM_REC_ACTION, WPARAM(action), LPARAM(0));
                     }
                 }
-                render_bar(hwnd, st, None);
+                ensure_bar_pacer(hwnd, st);
                 return LRESULT(0);
             }
             WM_NCDESTROY => {
+                st.pacer = None;
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
                 return LRESULT(0);

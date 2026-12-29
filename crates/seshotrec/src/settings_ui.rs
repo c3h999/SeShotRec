@@ -20,13 +20,13 @@ use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_card, draw_combobox, draw_divider_h, draw_icon_badge, draw_panel_surface,
-    draw_status_pill, draw_text, draw_text_field, draw_toggle_switch_animated, fill_rounded_rect,
-    stroke_rounded_rect, ButtonStyle, UiRect,
+    draw_button_smooth, draw_card, draw_combobox, draw_divider_h, draw_icon_badge,
+    draw_panel_surface, draw_status_pill, draw_text, draw_text_field, draw_toggle_switch_animated,
+    exp_approach, fill_rounded_rect, stroke_rounded_rect, ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
     apply_dark_titlebar, dip_to_px, module_handle, pick_folder_dialog, px_to_dip,
-    register_window_class, window_dpi,
+    register_window_class, run_vsync_modal_loop, window_dpi,
 };
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -40,21 +40,20 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN,
+    VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, SWP_NOZORDER, SW_SHOW,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
-    WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, SWP_NOZORDER,
+    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const SETTINGS_CLASS: &str = "SeShotRec_SettingsWindow";
 const WM_UPDATE_CHECK_DONE: u32 = 0x8000 + 40;
-const TIMER_SETTINGS_ANIM: usize = 301;
 
 pub enum SettingsOutcome {
     Cancelled,
@@ -64,7 +63,7 @@ pub enum SettingsOutcome {
     ExitForInstaller,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ComboKind {
     ImageFormat,
     Fps,
@@ -73,7 +72,7 @@ enum ComboKind {
     Microphone,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum HitId {
     BrowseScreenshots,
     BrowseVideos,
@@ -116,8 +115,14 @@ struct SettingsState {
     scroll_y: f32,
     target_scroll_y: f32,
     max_scroll: f32,
+    scrollbar_thumb: UiRect,
+    dragging_scrollbar: bool,
+    scrollbar_drag_offset: f32,
     switch_anim: [f32; 7],
-    anim_running: bool,
+    dropdown_t: f32,
+    smooth: SmoothTracker<HitId>,
+    needs_anim: bool,
+    dirty: bool,
     capturing_hotkey: Option<usize>,
     open_dropdown: Option<OpenDropdown>,
 
@@ -220,6 +225,9 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         scroll_y: 0.0,
         target_scroll_y: 0.0,
         max_scroll: 900.0,
+        scrollbar_thumb: UiRect::default(),
+        dragging_scrollbar: false,
+        scrollbar_drag_offset: 0.0,
         switch_anim: [
             if current.quick_save_on_ctrl_s { 1.0 } else { 0.0 },
             if current.show_cursor_in_video { 1.0 } else { 0.0 },
@@ -229,7 +237,10 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
             if current.autostart_with_windows { 1.0 } else { 0.0 },
             if current.run_as_administrator { 1.0 } else { 0.0 },
         ],
-        anim_running: false,
+        dropdown_t: 0.0,
+        smooth: SmoothTracker::new(),
+        needs_anim: false,
+        dirty: true,
         capturing_hotkey: None,
         open_dropdown: None,
         checking_updates: false,
@@ -252,11 +263,16 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        let mut msg = MSG::default();
-        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        run_vsync_modal_loop(
+            || (*ptr).closed,
+            || (*ptr).needs_anim || (*ptr).dirty,
+            |dt| {
+                let st = &mut *ptr;
+                st.step_animations(dt);
+                st.render();
+                st.dirty = false;
+            },
+        );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
 
@@ -276,45 +292,32 @@ impl SettingsState {
         ]
     }
 
-    fn ensure_anim_timer(&mut self, hwnd: HWND) {
-        if !self.anim_running {
-            self.anim_running = true;
-            unsafe {
-                SetTimer(hwnd, TIMER_SETTINGS_ANIM, 15, None);
-            }
-        }
-    }
+    fn step_animations(&mut self, dt: f32) {
+        let mut active = self.smooth.step(self.hovered, self.pressed, dt);
 
-    fn tick_animations(&mut self, hwnd: HWND) {
-        let mut active = false;
-        let sdiff = self.target_scroll_y - self.scroll_y;
-        if sdiff.abs() > 0.35 {
-            self.scroll_y += sdiff * 0.26;
-            active = true;
-        } else {
-            self.scroll_y = self.target_scroll_y;
-        }
+        // Ultra-smooth frame-rate-independent inertial scrolling
+        let (ns, sm) = exp_approach(self.scroll_y, self.target_scroll_y, 16.0, dt, 0.25);
+        self.scroll_y = ns;
+        active |= sm;
 
         let targets = self.switch_targets();
         for i in 0..7 {
-            let d = targets[i] - self.switch_anim[i];
-            if d.abs() > 0.01 {
-                self.switch_anim[i] += d * 0.32;
-                active = true;
-            } else {
-                self.switch_anim[i] = targets[i];
-            }
+            let (nv, mv) = exp_approach(self.switch_anim[i], targets[i], 22.0, dt, 0.004);
+            self.switch_anim[i] = nv;
+            active |= mv;
         }
 
-        if !active && self.anim_running {
-            self.anim_running = false;
-            unsafe {
-                let _ = KillTimer(hwnd, TIMER_SETTINGS_ANIM);
-            }
-        }
-        unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
+        let dd_target = if self.open_dropdown.is_some() { 1.0 } else { 0.0 };
+        let (nd, dm) = exp_approach(self.dropdown_t, dd_target, 28.0, dt, 0.004);
+        self.dropdown_t = nd;
+        active |= dm;
+
+        self.needs_anim = active;
+    }
+
+    fn mark_anim(&mut self) {
+        self.needs_anim = true;
+        self.dirty = true;
     }
 
     fn header_h(&self) -> f32 {
@@ -470,7 +473,9 @@ impl SettingsState {
                     self.open_dropdown = None;
                 } else if let Some(&(_, anchor)) = self.scroll_hits.iter().find(|(h, _)| *h == HitId::Combo(kind)) {
                     self.open_dropdown = Some(OpenDropdown { kind, anchor });
+                    self.dropdown_t = 0.0;
                 }
+                self.mark_anim();
             }
             HitId::BrowseScreenshots => {
                 if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку для скриншотов") {
@@ -491,32 +496,35 @@ impl SettingsState {
             }
             HitId::ToggleQuickSave => {
                 self.draft.quick_save_on_ctrl_s = !self.draft.quick_save_on_ctrl_s;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
             HitId::ToggleCursor => {
                 self.draft.show_cursor_in_video = !self.draft.show_cursor_in_video;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
             HitId::ToggleSysAudio => {
                 self.draft.record_system_audio = !self.draft.record_system_audio;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
             HitId::ToggleMic => {
                 self.draft.record_microphone = !self.draft.record_microphone;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
-            HitId::Hotkey(idx) => self.capturing_hotkey = Some(idx),
+            HitId::Hotkey(idx) => {
+                self.capturing_hotkey = Some(idx);
+                self.dirty = true;
+            }
             HitId::ToggleNotifications => {
                 self.draft.show_notifications = !self.draft.show_notifications;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
             HitId::ToggleAutostart => {
                 self.draft.autostart_with_windows = !self.draft.autostart_with_windows;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
             HitId::ToggleAdmin => {
                 self.draft.run_as_administrator = !self.draft.run_as_administrator;
-                self.ensure_anim_timer(hwnd);
+                self.mark_anim();
             }
             HitId::CheckUpdates => {
                 if !self.checking_updates {
@@ -835,13 +843,13 @@ impl SettingsState {
                 false,
             );
             let upd_r = UiRect::new(inner_x + inner_w - 190.0, ry + 2.0, 190.0, 34.0);
-            draw_button(
+            draw_button_smooth(
                 &rt, &self.ctx, &mut self.icons, upd_r,
                 Some(IconName::RefreshDouble),
                 if self.checking_updates { "Проверка…" } else { "Проверить обновления" },
                 ButtonStyle::Secondary,
-                self.hovered == Some(HitId::CheckUpdates),
-                self.pressed == Some(HitId::CheckUpdates),
+                self.smooth.hover_t(HitId::CheckUpdates),
+                self.smooth.press_t(HitId::CheckUpdates),
                 !self.checking_updates,
                 false,
             );
@@ -855,13 +863,13 @@ impl SettingsState {
             draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w - 130.0, 20.0), "Удалить программу", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
             draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry + 20.0, inner_w - 130.0, 18.0), "Удалит SeShotRec, ярлыки и автозапуск (скриншоты и видео останутся)", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
             let uninst_r = UiRect::new(inner_x + inner_w - 112.0, ry + 2.0, 112.0, 34.0);
-            draw_button(
+            draw_button_smooth(
                 &rt, &self.ctx, &mut self.icons, uninst_r,
                 Some(IconName::Trash),
                 "Удалить",
                 ButtonStyle::DangerSubtle,
-                self.hovered == Some(HitId::UninstallApp),
-                self.pressed == Some(HitId::UninstallApp),
+                self.smooth.hover_t(HitId::UninstallApp),
+                self.smooth.press_t(HitId::UninstallApp),
                 true,
                 false,
             );
@@ -874,7 +882,7 @@ impl SettingsState {
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
             self.target_scroll_y = self.target_scroll_y.clamp(0.0, self.max_scroll);
 
-            // Render open ComboBox dropdown popup on top of scrolled cards
+            // Render open ComboBox dropdown popup with smooth slide-in
             if let Some(dd) = &self.open_dropdown {
                 let kind = dd.kind;
                 let items = self.combo_items(kind);
@@ -885,7 +893,8 @@ impl SettingsState {
                 if pop_y + pop_h > self.h_dip - footer_h - 6.0 {
                     pop_y = (dd.anchor.y - pop_h - 4.0).max(header_h + 6.0);
                 }
-                let pop_r = UiRect::new(dd.anchor.x, pop_y, dd.anchor.w, pop_h);
+                let slide = (1.0 - self.dropdown_t) * -6.0;
+                let pop_r = UiRect::new(dd.anchor.x, pop_y + slide, dd.anchor.w, pop_h);
                 draw_panel_surface(&rt, pop_r, 10.0, true);
                 for (i, text) in items.iter().enumerate() {
                     let ir = UiRect::new(pop_r.x + 6.0, pop_r.y + 6.0 + i as f32 * row_h, pop_r.w - 12.0, row_h);
@@ -895,11 +904,11 @@ impl SettingsState {
                     } else {
                         ButtonStyle::Ghost
                     };
-                    draw_button(
+                    draw_button_smooth(
                         &rt, &self.ctx, &mut self.icons, ir,
                         None, text, style,
-                        self.hovered == Some(id),
-                        self.pressed == Some(id),
+                        self.smooth.hover_t(id),
+                        self.smooth.press_t(id),
                         true, true,
                     );
                     self.dropdown_hits.push((id, ir));
@@ -908,17 +917,21 @@ impl SettingsState {
 
             rt.PopAxisAlignedClip();
 
-            // Subtle dark scrollbar thumb (matching settings.png right edge)
+            // Draggable dark scrollbar thumb
             if self.max_scroll > 1.0 {
                 let track_h = view_h - 16.0;
                 let thumb_h = (track_h * (view_h / total_content_h)).clamp(36.0, track_h);
                 let thumb_y = header_h + 8.0 + (self.scroll_y / self.max_scroll) * (track_h - thumb_h);
+                let thumb_r = UiRect::new(self.w_dip - 10.0, thumb_y, 5.0, thumb_h);
+                self.scrollbar_thumb = UiRect::new(self.w_dip - 16.0, thumb_y, 14.0, thumb_h);
                 fill_rounded_rect(
                     &rt,
-                    UiRect::new(self.w_dip - 10.0, thumb_y, 5.0, thumb_h),
+                    thumb_r,
                     2.5,
-                    theme::PANEL_BORDER,
+                    if self.dragging_scrollbar { theme::FOCUS_BORDER } else { theme::PANEL_BORDER },
                 );
+            } else {
+                self.scrollbar_thumb = UiRect::default();
             }
 
             // ---- Sticky Bottom Footer (`CardBg`, matching settings.png 1-to-1) ----
@@ -928,8 +941,8 @@ impl SettingsState {
 
             let save_r = UiRect::new(self.w_dip - 22.0 - 126.0, fy + 14.0, 126.0, 34.0);
             let cancel_r = UiRect::new(save_r.x - 10.0 - 108.0, fy + 14.0, 108.0, 34.0);
-            draw_button(&rt, &self.ctx, &mut self.icons, cancel_r, None, "Отмена", ButtonStyle::Secondary, self.hovered == Some(HitId::Cancel), self.pressed == Some(HitId::Cancel), true, false);
-            draw_button(&rt, &self.ctx, &mut self.icons, save_r, Some(IconName::Check), "Сохранить", ButtonStyle::PrimarySatin, self.hovered == Some(HitId::Save), self.pressed == Some(HitId::Save), true, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, cancel_r, None, "Отмена", ButtonStyle::Secondary, self.smooth.hover_t(HitId::Cancel), self.smooth.press_t(HitId::Cancel), true, false);
+            draw_button_smooth(&rt, &self.ctx, &mut self.icons, save_r, Some(IconName::Check), "Сохранить", ButtonStyle::PrimarySatin, self.smooth.hover_t(HitId::Save), self.smooth.press_t(HitId::Save), true, false);
             self.fixed_hits.push((HitId::Cancel, cancel_r));
             self.fixed_hits.push((HitId::Save, save_r));
 
@@ -951,7 +964,7 @@ impl SettingsState {
         let btn_w = 112.0f32;
         draw_text_field(rt, &self.ctx, UiRect::new(x, y, w - btn_w - 8.0, 34.0), value, "Автоматически (PATH / WinGet)", false, false);
         let btn_r = UiRect::new(x + w - btn_w, y, btn_w, 34.0);
-        draw_button(rt, &self.ctx, &mut self.icons, btn_r, btn_icon, btn_label, ButtonStyle::Secondary, self.hovered == Some(hit), self.pressed == Some(hit), true, false);
+        draw_button_smooth(rt, &self.ctx, &mut self.icons, btn_r, btn_icon, btn_label, ButtonStyle::Secondary, self.smooth.hover_t(hit), self.smooth.press_t(hit), true, false);
         self.scroll_hits.push((hit, btn_r));
     }
 
@@ -1031,15 +1044,11 @@ unsafe extern "system" fn settings_wnd_proc(
                 let _ = ValidateRect(hwnd, None);
                 return LRESULT(0);
             }
-            WM_TIMER if wparam.0 == TIMER_SETTINGS_ANIM => {
-                st.tick_animations(hwnd);
-                return LRESULT(0);
-            }
             WM_MOUSEWHEEL => {
                 st.open_dropdown = None;
                 let delta = ((wparam.0 >> 16) as i16) as f32;
-                st.target_scroll_y = (st.target_scroll_y - delta * 0.65).clamp(0.0, st.max_scroll);
-                st.ensure_anim_timer(hwnd);
+                st.target_scroll_y = (st.target_scroll_y - delta * 0.72).clamp(0.0, st.max_scroll);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -1047,13 +1056,13 @@ unsafe extern "system" fn settings_wnd_proc(
                 if let Some(idx) = st.capturing_hotkey {
                     if vk == VK_ESCAPE.0 as u32 {
                         st.capturing_hotkey = None;
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.dirty = true;
                         return LRESULT(0);
                     }
                     if vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32 {
                         st.hotkey_mut(idx).clear();
                         st.capturing_hotkey = None;
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.dirty = true;
                         return LRESULT(0);
                     }
                     if !is_modifier_vk(vk) {
@@ -1066,14 +1075,14 @@ unsafe extern "system" fn settings_wnd_proc(
                         if !formatted.is_empty() {
                             *st.hotkey_mut(idx) = formatted;
                             st.capturing_hotkey = None;
-                            let _ = InvalidateRect(hwnd, None, false);
+                            st.dirty = true;
                         }
                     }
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 as u32 {
                     if st.open_dropdown.is_some() {
                         st.open_dropdown = None;
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.mark_anim();
                     } else {
                         let _ = DestroyWindow(hwnd);
                     }
@@ -1113,33 +1122,56 @@ unsafe extern "system" fn settings_wnd_proc(
                         }
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_MOUSEMOVE => {
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                if st.dragging_scrollbar && st.max_scroll > 1.0 {
+                    let view_h = st.h_dip - st.header_h() - st.footer_h();
+                    let track_h = (view_h - 16.0 - st.scrollbar_thumb.h).max(1.0);
+                    let rel = (y - st.scrollbar_drag_offset - (st.header_h() + 8.0)) / track_h;
+                    let target = (rel.clamp(0.0, 1.0)) * st.max_scroll;
+                    st.target_scroll_y = target;
+                    st.scroll_y = target;
+                    st.dirty = true;
+                    return LRESULT(0);
+                }
                 let h = st.hit(x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.mark_anim();
                 }
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN => {
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                if st.scrollbar_thumb.w > 0.0 && st.scrollbar_thumb.contains(x, y) {
+                    st.dragging_scrollbar = true;
+                    st.scrollbar_drag_offset = y - st.scrollbar_thumb.y;
+                    SetCapture(hwnd);
+                    st.dirty = true;
+                    return LRESULT(0);
+                }
                 let hit = st.hit(x, y);
                 if hit.is_none() && st.open_dropdown.is_some() {
                     st.open_dropdown = None;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.mark_anim();
                     return LRESULT(0);
                 }
                 st.pressed = hit;
-                let _ = InvalidateRect(hwnd, None, false);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
+                if st.dragging_scrollbar {
+                    st.dragging_scrollbar = false;
+                    let _ = ReleaseCapture();
+                    st.dirty = true;
+                    return LRESULT(0);
+                }
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
                 if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
@@ -1147,7 +1179,7 @@ unsafe extern "system" fn settings_wnd_proc(
                         st.handle_click(hwnd, h);
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.mark_anim();
                 return LRESULT(0);
             }
             WM_CLOSE => {
@@ -1155,7 +1187,6 @@ unsafe extern "system" fn settings_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                let _ = KillTimer(hwnd, TIMER_SETTINGS_ANIM);
                 st.closed = true;
                 return LRESULT(0);
             }

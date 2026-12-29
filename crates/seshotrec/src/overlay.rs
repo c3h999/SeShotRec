@@ -17,10 +17,13 @@ use ssr_ui::d2d::{create_bitmap_from_bgra, D2dContext};
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_divider_h, draw_divider_v, draw_panel_surface, draw_text,
-    draw_viewfinder_badge, fill_rounded_rect, stroke_rounded_rect, ButtonStyle, UiRect,
+    draw_button_smooth, draw_divider_h, draw_divider_v, draw_panel_surface, draw_text,
+    draw_viewfinder_badge, exp_approach, fill_rounded_rect, stroke_rounded_rect, ButtonStyle,
+    SmoothTracker, UiRect,
 };
-use ssr_ui::win32_window::{module_handle, px_to_dip, register_window_class, window_dpi};
+use ssr_ui::win32_window::{
+    module_handle, px_to_dip, register_window_class, run_vsync_modal_loop, window_dpi,
+};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -35,12 +38,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, LoadCursorW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
-    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, IDC_ARROW, IDC_CROSS,
+    IDC_HAND, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const OVERLAY_CLASS: &str = "SeShotRec_SelectionOverlay";
@@ -77,7 +79,7 @@ enum DragMode {
     Drawing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum UiHit {
     Tool(AnnotationTool),
     ColorBtn,
@@ -142,6 +144,12 @@ struct OverlayState {
 
     hovered: Option<UiHit>,
     pressed: Option<UiHit>,
+    smooth: SmoothTracker<UiHit>,
+    intro_t: f32,
+    toolbar_t: f32,
+    popover_t: f32,
+    needs_anim: bool,
+    dirty: bool,
     last_mouse: (f32, f32),
 
     closed: bool,
@@ -245,6 +253,12 @@ where
         swatch_rects: Vec::new(),
         hovered: None,
         pressed: None,
+        smooth: SmoothTracker::new(),
+        intro_t: 0.0,
+        toolbar_t: 0.0,
+        popover_t: 0.0,
+        needs_anim: true,
+        dirty: true,
         last_mouse: (0.0, 0.0),
         closed: false,
         outcome: None,
@@ -257,11 +271,16 @@ where
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
-        let mut msg = MSG::default();
-        while !(*ptr).closed && GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        run_vsync_modal_loop(
+            || (*ptr).closed,
+            || (*ptr).needs_anim || (*ptr).dirty,
+            |dt| {
+                let st = &mut *ptr;
+                st.step_animations(dt);
+                st.render();
+                st.dirty = false;
+            },
+        );
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
 
@@ -269,6 +288,26 @@ where
 }
 
 impl OverlayState {
+    fn step_animations(&mut self, dt: f32) {
+        let mut active = self.smooth.step(self.hovered, self.pressed, dt);
+
+        let (ni, m1) = exp_approach(self.intro_t, 1.0, 22.0, dt, 0.004);
+        self.intro_t = ni;
+        active |= m1;
+
+        let tb_target = if self.has_selection && self.drag_mode != DragMode::Creating { 1.0 } else { 0.0 };
+        let (nt, m2) = exp_approach(self.toolbar_t, tb_target, 24.0, dt, 0.004);
+        self.toolbar_t = nt;
+        active |= m2;
+
+        let pop_target = if self.color_popover_open { 1.0 } else { 0.0 };
+        let (np, m3) = exp_approach(self.popover_t, pop_target, 26.0, dt, 0.004);
+        self.popover_t = np;
+        active |= m3;
+
+        self.needs_anim = active;
+    }
+
     fn selection_to_px(&self) -> CaptureRegion {
         let sx = self.virtual_bounds.width as f64 / self.width_dip.max(1.0) as f64;
         let sy = self.virtual_bounds.height as f64 / self.height_dip.max(1.0) as f64;
@@ -638,10 +677,11 @@ impl OverlayState {
     }
 
     fn draw_hint_banner(&self, rt: &ID2D1RenderTarget) {
-        // Exact v1.0.5 HintBanner: [SSR Logo 22x22] Выделите область мышью · [Ctrl+A] весь экран · [Esc] отмена
+        // Exact v1.0.5 HintBanner with smooth ease-out drop-in on open
         let hint_w = 468.0f32;
         let hint_h = 42.0f32;
-        let hint = UiRect::new((self.width_dip - hint_w) * 0.5, 22.0, hint_w, hint_h);
+        let slide = (1.0 - self.intro_t) * -10.0;
+        let hint = UiRect::new((self.width_dip - hint_w) * 0.5, 22.0 + slide, hint_w, hint_h);
         draw_panel_surface(rt, hint, theme::RADIUS_PANEL, true);
 
         let mut x = hint.x + 14.0;
@@ -705,8 +745,10 @@ impl OverlayState {
                 None,
             );
 
-            // Dim veil (#88101114)
-            if let Ok(scrim) = rt.CreateSolidColorBrush(&theme::OVERLAY_SCRIM, None) {
+            // Dim veil (#88101114) smoothly fades in on overlay launch
+            let mut scrim_col = theme::OVERLAY_SCRIM;
+            scrim_col.a *= self.intro_t;
+            if let Ok(scrim) = rt.CreateSolidColorBrush(&scrim_col, None) {
                 if !self.has_selection {
                     rt.FillRectangle(&full_rect, &scrim);
                 } else {
@@ -789,7 +831,7 @@ impl OverlayState {
                     false,
                 );
 
-                if self.drag_mode != DragMode::Creating {
+                if self.toolbar_t > 0.02 {
                     self.draw_toolbars(&rt);
                 }
             }
@@ -989,6 +1031,8 @@ impl OverlayState {
         }
 
         for b in &self.buttons {
+            let ht = self.smooth.hover_t(b.hit);
+            let pt = self.smooth.press_t(b.hit);
             let is_hov = self.hovered == Some(b.hit);
             let is_prs = self.pressed == Some(b.hit);
             let mut enabled = true;
@@ -1020,16 +1064,15 @@ impl OverlayState {
                 UiHit::Mic => {
                     if self.record_microphone { ButtonStyle::AudioActive } else { ButtonStyle::AudioMuted }
                 }
-                // Matches overlay.png 1-to-1: Fullscreen, Save, Copy are all Ghost toolbar buttons!
                 UiHit::Fullscreen | UiHit::Save | UiHit::Copy => ButtonStyle::Ghost,
                 UiHit::Close => {
-                    if is_hov || is_prs { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost }
+                    if is_hov || is_prs || ht > 0.05 { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost }
                 }
                 _ => ButtonStyle::Ghost,
             };
 
             if b.hit == UiHit::ColorBtn {
-                draw_button(rt, &self.ctx, &mut self.icons, b.rect, None, "", style, is_hov, is_prs, true, true);
+                draw_button_smooth(rt, &self.ctx, &mut self.icons, b.rect, None, "", style, ht, pt, true, true);
                 let cx = b.rect.x + 17.5;
                 let cy = b.rect.y + b.rect.h * 0.5;
                 let col = theme::color_from_rgba(self.active_color);
@@ -1061,7 +1104,7 @@ impl OverlayState {
                     false,
                 );
             } else {
-                draw_button(rt, &self.ctx, &mut self.icons, b.rect, b.icon, b.label, style, is_hov, is_prs, enabled, align_left);
+                draw_button_smooth(rt, &self.ctx, &mut self.icons, b.rect, b.icon, b.label, style, ht, pt, enabled, align_left);
             }
         }
 
@@ -1199,23 +1242,23 @@ unsafe extern "system" fn overlay_wnd_proc(
                     return LRESULT(0);
                 } else if ctrl && vk == b'A' as u16 {
                     st.select_fullscreen();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                     return LRESULT(0);
                 } else if (ctrl && vk == b'C' as u16) || vk == VK_RETURN.0 {
                     st.finish_copy(hwnd);
                     return LRESULT(0);
                 } else if ctrl && vk == b'S' as u16 {
-                    // Ctrl+Shift+S always opens Save As dialog; Ctrl+S follows QuickSave setting
                     let quick = if shift { false } else { st.quick_save_on_ctrl_s };
                     st.finish_save(hwnd, quick);
                     return LRESULT(0);
                 } else if ctrl && vk == b'Z' as u16 {
                     st.history.undo();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.dirty = true;
                     return LRESULT(0);
                 } else if ctrl && vk == b'Y' as u16 {
                     st.history.redo();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.dirty = true;
                     return LRESULT(0);
                 } else if !ctrl && st.has_selection {
                     let tool_opt = match vk {
@@ -1230,7 +1273,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                         st.active_tool = t;
                         st.color_popover_open = false;
                         st.recompute_layout();
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.needs_anim = true;
+                        st.dirty = true;
                         return LRESULT(0);
                     }
                 }
@@ -1239,7 +1283,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                     st.history.clear();
                     st.color_popover_open = false;
                     st.recompute_layout();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                     return LRESULT(0);
                 }
             }
@@ -1247,7 +1292,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                 if st.color_popover_open {
                     st.color_popover_open = false;
                     st.recompute_layout();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                 } else {
                     st.finish(hwnd, OverlayOutcome::Cancelled);
                 }
@@ -1260,7 +1306,8 @@ unsafe extern "system" fn overlay_wnd_proc(
 
                 if let Some(hit) = st.hit_test_ui(x, y) {
                     st.pressed = Some(hit);
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                     return LRESULT(0);
                 }
                 if st.is_point_on_any_panel(x, y) {
@@ -1269,6 +1316,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 if st.color_popover_open {
                     st.color_popover_open = false;
                     st.recompute_layout();
+                    st.needs_anim = true;
                 }
 
                 SetCapture(hwnd);
@@ -1295,7 +1343,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                     st.selection = UiRect::new(x, y, 0.0, 0.0);
                     st.drag_mode = DragMode::Creating;
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                st.needs_anim = true;
+                st.dirty = true;
                 return LRESULT(0);
             }
             WM_MOUSEMOVE => {
@@ -1308,14 +1357,15 @@ unsafe extern "system" fn overlay_wnd_proc(
                         let new_hov = st.hit_test_ui(x, y);
                         if new_hov != st.hovered {
                             st.hovered = new_hov;
-                            let _ = InvalidateRect(hwnd, None, false);
+                            st.needs_anim = true;
+                            st.dirty = true;
                         }
                         st.update_cursor();
                     }
                     DragMode::Creating => {
                         let (ax, ay) = st.drag_anchor;
                         st.selection = UiRect::new(ax.min(x), ay.min(y), (x - ax).abs(), (y - ay).abs());
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.dirty = true;
                     }
                     DragMode::Moving => {
                         let dx = x - st.drag_anchor.0;
@@ -1325,7 +1375,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         let ny = (s.y + dy).clamp(0.0, (st.height_dip - s.h).max(0.0));
                         st.selection = UiRect::new(nx, ny, s.w, s.h);
                         st.recompute_layout();
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.dirty = true;
                     }
                     DragMode::Drawing => {
                         if let Some(item) = &mut st.active_item {
@@ -1340,7 +1390,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                                     }
                                 }
                             }
-                            let _ = InvalidateRect(hwnd, None, false);
+                            st.dirty = true;
                         }
                     }
                     mode => {
@@ -1360,7 +1410,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         }
                         st.selection = UiRect::new(l, t, (r - l).max(MIN_SZ), (b - t).max(MIN_SZ));
                         st.recompute_layout();
-                        let _ = InvalidateRect(hwnd, None, false);
+                        st.dirty = true;
                     }
                 }
                 return LRESULT(0);
@@ -1373,7 +1423,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                     if st.hit_test_ui(x, y) == Some(pressed) {
                         st.handle_ui_click(hwnd, pressed);
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                     return LRESULT(0);
                 }
 
@@ -1400,7 +1451,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                             }
                         }
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    st.needs_anim = true;
+                    st.dirty = true;
                 }
                 return LRESULT(0);
             }

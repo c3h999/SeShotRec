@@ -3,10 +3,12 @@ use ssr_core::settings::to_wide_null;
 use ssr_ui::d2d::D2dContext;
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
-use ssr_ui::widgets::{draw_button, draw_divider_h, draw_panel_surface, ButtonStyle, UiRect};
+use ssr_ui::widgets::{
+    draw_button_smooth, draw_divider_h, draw_panel_surface, ButtonStyle, SmoothTracker, UiRect,
+};
 use ssr_ui::win32_window::{
     dip_to_px, load_embedded_app_icon, module_handle, px_to_dip, register_window_class,
-    window_dpi, LayeredSurface,
+    window_dpi, LayeredSurface, VsyncPacer,
 };
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -28,10 +30,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, KillTimer, PostMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HICON, ICONINFO,
-    SM_CXSMICON, SW_SHOW, WM_ACTIVATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, PostMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HICON, ICONINFO, SM_CXSMICON, SW_SHOW,
+    WM_ACTIVATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = 0x8000 + 10;
@@ -281,7 +283,7 @@ fn create_optical_tray_icon(size: i32, state: TrayVisualState) -> Option<HICON> 
 // ============================================================
 
 const TRAY_MENU_CLASS: &str = "SeShotRec_TrayMenuWindow";
-const TIMER_MENU_ANIM: usize = 2;
+const WM_MENU_VSYNC: u32 = 0x8000 + 61;
 
 #[derive(Clone, Copy)]
 struct MenuItemDef {
@@ -302,7 +304,9 @@ struct TrayMenuState {
     dividers: Vec<f32>,
     target_pos: POINT,
     anim_start: Instant,
-    anim_done: bool,
+    last_tick: Instant,
+    pacer: Option<VsyncPacer>,
+    smooth: SmoothTracker<usize>,
     hovered: Option<usize>,
     pressed: Option<usize>,
     tracking_mouse: bool,
@@ -420,7 +424,9 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
         dividers,
         target_pos,
         anim_start: Instant::now(),
-        anim_done: false,
+        last_tick: Instant::now(),
+        pacer: Some(VsyncPacer::start(hwnd, WM_MENU_VSYNC)),
+        smooth: SmoothTracker::new(),
         hovered: None,
         pressed: None,
         tracking_mouse: false,
@@ -429,10 +435,9 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
     let state_ptr = Box::into_raw(state);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-        render_tray_menu(hwnd, &mut *state_ptr);
+        render_tray_menu(hwnd, &mut *state_ptr, 0.008);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        SetTimer(hwnd, TIMER_MENU_ANIM, 15, None);
     }
 
     ACTIVE_MENU_HWND.with(|cell| {
@@ -440,17 +445,22 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
     });
 }
 
-fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState) {
-    let raw_t = (st.anim_start.elapsed().as_secs_f32() / 0.13).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - raw_t).powi(3); // cubic ease-out
-    if raw_t >= 1.0 && !st.anim_done {
-        st.anim_done = true;
-        unsafe {
-            let _ = KillTimer(hwnd, TIMER_MENU_ANIM);
-        }
+fn ensure_menu_pacer(hwnd: HWND, st: &mut TrayMenuState) {
+    if st.pacer.is_none() {
+        st.last_tick = Instant::now();
+        st.pacer = Some(VsyncPacer::start(hwnd, WM_MENU_VSYNC));
+    }
+}
+
+fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState, dt: f32) {
+    let hover_active = st.smooth.step(st.hovered, st.pressed, dt);
+    let raw_t = (st.anim_start.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - raw_t).powi(3);
+    if raw_t >= 1.0 && !hover_active {
+        st.pacer = None;
     }
 
-    let slide_px = ((1.0 - eased) * dip_to_px(8.0, st.surface.dpi) as f32).round() as i32;
+    let slide_px = ((1.0 - eased) * dip_to_px(9.0, st.surface.dpi) as f32).round() as i32;
     let pos = Some(POINT {
         x: st.target_pos.x,
         y: st.target_pos.y + slide_px,
@@ -460,8 +470,7 @@ fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState) {
     let panel = st.panel_rect;
     let items = &st.items;
     let dividers = &st.dividers;
-    let hovered = st.hovered;
-    let pressed = st.pressed;
+    let smooth = &st.smooth;
     let ctx = &st.ctx;
     let icons = &mut st.icons;
 
@@ -477,16 +486,16 @@ fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState) {
         }
 
         for (idx, item) in items.iter().enumerate() {
-            let is_hov = hovered == Some(idx);
-            let is_prs = pressed == Some(idx);
+            let ht = smooth.hover_t(idx);
+            let pt = smooth.press_t(idx);
             let style = if item.danger {
-                if is_hov || is_prs { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost }
+                if ht > 0.05 || pt > 0.05 { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost }
             } else {
                 ButtonStyle::Ghost
             };
-            draw_button(
+            draw_button_smooth(
                 &rt, ctx, icons, item.rect, Some(item.icon), item.label, style,
-                is_hov, is_prs, true, true,
+                ht, pt, true, true,
             );
         }
     });
@@ -502,8 +511,11 @@ unsafe extern "system" fn tray_menu_wnd_proc(
     if !ptr.is_null() {
         let st = &mut *ptr;
         match msg {
-            WM_TIMER if wparam.0 == TIMER_MENU_ANIM => {
-                render_tray_menu(hwnd, st);
+            WM_MENU_VSYNC => {
+                let now = Instant::now();
+                let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+                st.last_tick = now;
+                render_tray_menu(hwnd, st, dt);
                 return LRESULT(0);
             }
             WM_ACTIVATE => {
@@ -532,7 +544,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 let new_hov = st.items.iter().position(|it| it.rect.contains(x, y));
                 if new_hov != st.hovered {
                     st.hovered = new_hov;
-                    render_tray_menu(hwnd, st);
+                    ensure_menu_pacer(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -541,7 +553,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 if st.hovered.is_some() || st.pressed.is_some() {
                     st.hovered = None;
                     st.pressed = None;
-                    render_tray_menu(hwnd, st);
+                    ensure_menu_pacer(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -549,7 +561,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
                 st.pressed = st.items.iter().position(|it| it.rect.contains(x, y));
-                render_tray_menu(hwnd, st);
+                ensure_menu_pacer(hwnd, st);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -566,11 +578,11 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                     }
                 }
                 st.pressed = None;
-                render_tray_menu(hwnd, st);
+                ensure_menu_pacer(hwnd, st);
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                let _ = KillTimer(hwnd, TIMER_MENU_ANIM);
+                st.pacer = None;
                 ACTIVE_MENU_HWND.with(|cell| {
                     if *cell.borrow() == Some(hwnd) {
                         *cell.borrow_mut() = None;

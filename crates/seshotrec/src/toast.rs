@@ -6,12 +6,12 @@ use ssr_ui::d2d::D2dContext;
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_panel_surface, draw_text, fill_rounded_rect, stroke_rounded_rect,
-    ButtonStyle, UiRect,
+    draw_button_smooth, draw_panel_surface, draw_text, fill_rounded_rect, stroke_rounded_rect,
+    ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
     dip_to_px, exclude_from_capture, module_handle, px_to_dip, register_window_class, window_dpi,
-    LayeredSurface,
+    LayeredSurface, VsyncPacer,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TOAST_CLASS: &str = "SeShotRec_ResultToastWindow";
 const TIMER_AUTO_CLOSE: usize = 1;
-const TIMER_TOAST_ANIM: usize = 2;
+const WM_TOAST_VSYNC: u32 = 0x8000 + 62;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -41,7 +41,7 @@ pub enum ToastKind {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ToastHit {
     Close,
     Copy,
@@ -65,10 +65,13 @@ struct ToastState {
     open_rect: UiRect,
     hovered: Option<ToastHit>,
     pressed: Option<ToastHit>,
+    smooth: SmoothTracker<ToastHit>,
     mouse_inside: bool,
     target_pos: POINT,
     anim_start: Instant,
-    anim_done: bool,
+    closing_start: Option<Instant>,
+    last_tick: Instant,
+    pacer: Option<VsyncPacer>,
 }
 
 thread_local! {
@@ -162,18 +165,20 @@ pub fn show_toast(kind: ToastKind, title: &str, subtitle: &str, file_path: Optio
         open_rect,
         hovered: None,
         pressed: None,
+        smooth: SmoothTracker::new(),
         mouse_inside: false,
         target_pos: POINT { x: x_px, y: y_px },
         anim_start: Instant::now(),
-        anim_done: false,
+        closing_start: None,
+        last_tick: Instant::now(),
+        pacer: Some(VsyncPacer::start(hwnd, WM_TOAST_VSYNC)),
     });
 
     let ptr = Box::into_raw(state);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
-        render_toast(hwnd, &mut *ptr);
+        render_toast(hwnd, &mut *ptr, 0.008);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(hwnd, TIMER_TOAST_ANIM, 15, None);
         SetTimer(hwnd, TIMER_AUTO_CLOSE, 5500, None);
     }
 
@@ -182,16 +187,33 @@ pub fn show_toast(kind: ToastKind, title: &str, subtitle: &str, file_path: Optio
     });
 }
 
-fn render_toast(hwnd: HWND, st: &mut ToastState) {
-    let raw_t = (st.anim_start.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - raw_t).powi(3);
-    if raw_t >= 1.0 && !st.anim_done {
-        st.anim_done = true;
-        unsafe {
-            let _ = KillTimer(hwnd, TIMER_TOAST_ANIM);
-        }
+fn ensure_toast_pacer(hwnd: HWND, st: &mut ToastState) {
+    if st.pacer.is_none() {
+        st.last_tick = Instant::now();
+        st.pacer = Some(VsyncPacer::start(hwnd, WM_TOAST_VSYNC));
     }
-    let slide_px = ((1.0 - eased) * dip_to_px(12.0, st.surface.dpi) as f32).round() as i32;
+}
+
+fn render_toast(hwnd: HWND, st: &mut ToastState, dt: f32) {
+    let hover_active = st.smooth.step(st.hovered, st.pressed, dt);
+    let (eased, anim_busy) = if let Some(cs) = st.closing_start {
+        let ct = (cs.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+        if ct >= 1.0 {
+            st.pacer = None;
+            unsafe { let _ = DestroyWindow(hwnd); }
+            return;
+        }
+        (1.0 - ct * ct, true)
+    } else {
+        let raw_t = (st.anim_start.elapsed().as_secs_f32() / 0.20).clamp(0.0, 1.0);
+        (1.0 - (1.0 - raw_t).powi(3), raw_t < 1.0)
+    };
+
+    if !anim_busy && !hover_active {
+        st.pacer = None;
+    }
+
+    let slide_px = ((1.0 - eased) * dip_to_px(14.0, st.surface.dpi) as f32).round() as i32;
     let pos = Some(POINT {
         x: st.target_pos.x,
         y: st.target_pos.y + slide_px,
@@ -206,8 +228,7 @@ fn render_toast(hwnd: HWND, st: &mut ToastState) {
     let kind = st.kind;
     let has_actions = st.file_path.is_some();
     let copied = st.copied_feedback;
-    let hovered = st.hovered;
-    let pressed = st.pressed;
+    let smooth = &st.smooth;
     let title = &st.title;
     let subtitle = &st.subtitle;
     let ctx = &st.ctx;
@@ -280,63 +301,31 @@ fn render_toast(hwnd: HWND, st: &mut ToastState) {
         );
 
         // Close button
-        draw_button(
-            &rt,
-            ctx,
-            icons,
-            close_rect,
-            Some(IconName::Xmark),
-            "",
-            if hovered == Some(ToastHit::Close) {
-                ButtonStyle::DangerSubtle
-            } else {
-                ButtonStyle::Ghost
-            },
-            hovered == Some(ToastHit::Close),
-            pressed == Some(ToastHit::Close),
-            true,
-            false,
+        let ch = smooth.hover_t(ToastHit::Close);
+        let cp = smooth.press_t(ToastHit::Close);
+        draw_button_smooth(
+            &rt, ctx, icons, close_rect, Some(IconName::Xmark), "",
+            if ch > 0.05 || cp > 0.05 { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost },
+            ch, cp, true, false,
         );
 
         if has_actions {
-            draw_button(
-                &rt,
-                ctx,
-                icons,
-                copy_rect,
+            draw_button_smooth(
+                &rt, ctx, icons, copy_rect,
                 Some(if copied { IconName::Check } else { IconName::Copy }),
                 if copied { "Скопировано" } else { "Копировать" },
                 if copied { ButtonStyle::AudioActive } else { ButtonStyle::Secondary },
-                hovered == Some(ToastHit::Copy),
-                pressed == Some(ToastHit::Copy),
-                true,
-                false,
+                smooth.hover_t(ToastHit::Copy), smooth.press_t(ToastHit::Copy), true, false,
             );
-            draw_button(
-                &rt,
-                ctx,
-                icons,
-                folder_rect,
-                Some(IconName::Folder),
-                "Папка",
-                ButtonStyle::Secondary,
-                hovered == Some(ToastHit::Folder),
-                pressed == Some(ToastHit::Folder),
-                true,
-                false,
+            draw_button_smooth(
+                &rt, ctx, icons, folder_rect,
+                Some(IconName::Folder), "Папка", ButtonStyle::Secondary,
+                smooth.hover_t(ToastHit::Folder), smooth.press_t(ToastHit::Folder), true, false,
             );
-            draw_button(
-                &rt,
-                ctx,
-                icons,
-                open_rect,
-                Some(IconName::OpenNewWindow),
-                "Открыть",
-                ButtonStyle::PrimarySatin,
-                hovered == Some(ToastHit::Open),
-                pressed == Some(ToastHit::Open),
-                true,
-                false,
+            draw_button_smooth(
+                &rt, ctx, icons, open_rect,
+                Some(IconName::OpenNewWindow), "Открыть", ButtonStyle::PrimarySatin,
+                smooth.hover_t(ToastHit::Open), smooth.press_t(ToastHit::Open), true, false,
             );
         }
     });
@@ -370,17 +359,25 @@ unsafe extern "system" fn toast_wnd_proc(
     if !ptr.is_null() {
         let st = &mut *ptr;
         match msg {
+            WM_TOAST_VSYNC => {
+                let now = Instant::now();
+                let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+                st.last_tick = now;
+                render_toast(hwnd, st, dt);
+                return LRESULT(0);
+            }
             WM_TIMER => {
-                if wparam.0 == TIMER_TOAST_ANIM {
-                    render_toast(hwnd, st);
-                } else if wparam.0 == TIMER_AUTO_CLOSE && !st.mouse_inside {
-                    let _ = DestroyWindow(hwnd);
+                if wparam.0 == TIMER_AUTO_CLOSE && !st.mouse_inside && st.closing_start.is_none() {
+                    let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
+                    st.closing_start = Some(Instant::now());
+                    ensure_toast_pacer(hwnd, st);
                 }
                 return LRESULT(0);
             }
             WM_MOUSEMOVE => {
                 if !st.mouse_inside {
                     st.mouse_inside = true;
+                    st.closing_start = None;
                     let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -395,7 +392,7 @@ unsafe extern "system" fn toast_wnd_proc(
                 let h = hit_test(st, x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    render_toast(hwnd, st);
+                    ensure_toast_pacer(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -403,7 +400,7 @@ unsafe extern "system" fn toast_wnd_proc(
                 st.mouse_inside = false;
                 st.hovered = None;
                 st.pressed = None;
-                render_toast(hwnd, st);
+                ensure_toast_pacer(hwnd, st);
                 SetTimer(hwnd, TIMER_AUTO_CLOSE, 2800, None);
                 return LRESULT(0);
             }
@@ -411,7 +408,7 @@ unsafe extern "system" fn toast_wnd_proc(
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
                 st.pressed = hit_test(st, x, y);
-                render_toast(hwnd, st);
+                ensure_toast_pacer(hwnd, st);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -422,7 +419,8 @@ unsafe extern "system" fn toast_wnd_proc(
                     if p == h {
                         match h {
                             ToastHit::Close => {
-                                let _ = DestroyWindow(hwnd);
+                                st.closing_start = Some(Instant::now());
+                                ensure_toast_pacer(hwnd, st);
                                 return LRESULT(0);
                             }
                             ToastHit::Copy => {
@@ -450,12 +448,12 @@ unsafe extern "system" fn toast_wnd_proc(
                     }
                 }
                 st.pressed = None;
-                render_toast(hwnd, st);
+                ensure_toast_pacer(hwnd, st);
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                st.pacer = None;
                 let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
-                let _ = KillTimer(hwnd, TIMER_TOAST_ANIM);
                 ACTIVE_TOAST.with(|c| {
                     if *c.borrow() == Some(hwnd) {
                         *c.borrow_mut() = None;
