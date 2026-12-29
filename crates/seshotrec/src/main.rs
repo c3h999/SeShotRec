@@ -35,9 +35,9 @@ use std::sync::Mutex;
 use std::thread;
 use toast::{show_toast, ToastKind};
 use tray::{
-    show_tray_menu, TrayIcon, MENU_ACTION_CAPTURE, MENU_ACTION_EXIT, MENU_ACTION_OPEN_SCREENSHOTS,
-    MENU_ACTION_OPEN_VIDEOS, MENU_ACTION_RECORD_FULLSCREEN, MENU_ACTION_SETTINGS, WM_MENU_ACTION,
-    WM_TRAY_CALLBACK,
+    show_tray_menu, TrayIcon, TrayVisualState, MENU_ACTION_CAPTURE, MENU_ACTION_EXIT,
+    MENU_ACTION_OPEN_SCREENSHOTS, MENU_ACTION_OPEN_VIDEOS, MENU_ACTION_RECORD_FULLSCREEN,
+    MENU_ACTION_SETTINGS, WM_MENU_ACTION, WM_TRAY_CALLBACK,
 };
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -360,7 +360,7 @@ impl AppController {
                     frame,
                     bar,
                 });
-                self.tray.set_tooltip("SeShotRec — Идёт запись видео…");
+                self.tray.set_state(TrayVisualState::Recording, "SeShotRec — Идёт запись видео…");
                 unsafe {
                     SetTimer(self.hwnd, TIMER_REC_TICK, 250, None);
                 }
@@ -386,7 +386,7 @@ impl AppController {
             if let Some(b) = &active.bar {
                 b.update(active.recorder.elapsed().as_secs(), false);
             }
-            self.tray.set_tooltip("SeShotRec — Идёт запись видео…");
+            self.tray.set_state(TrayVisualState::Recording, "SeShotRec — Идёт запись видео…");
         } else {
             active.recorder.pause();
             if let Some(f) = &mut active.frame {
@@ -395,7 +395,7 @@ impl AppController {
             if let Some(b) = &active.bar {
                 b.update(active.recorder.elapsed().as_secs(), true);
             }
-            self.tray.set_tooltip("SeShotRec — Запись на паузе");
+            self.tray.set_state(TrayVisualState::Paused, "SeShotRec — Запись на паузе");
         }
     }
 
@@ -410,7 +410,7 @@ impl AppController {
         drop(active.bar);
 
         self.finalizing = true;
-        self.tray.set_tooltip("SeShotRec — Сохранение видео…");
+        self.tray.set_state(TrayVisualState::Idle, "SeShotRec — Сохранение видео…");
         let job = active.recorder.finish_capture();
         let hwnd_raw = self.hwnd.0 as isize;
 
@@ -440,13 +440,13 @@ impl AppController {
         drop(active.frame);
         drop(active.bar);
         active.recorder.cancel();
-        self.tray.set_tooltip("SeShotRec — Скриншот и запись экрана");
+        self.tray.set_state(TrayVisualState::Idle, "SeShotRec — Скриншот и запись экрана");
         trim_working_set();
     }
 
     fn on_finalize_done(&mut self) {
         self.finalizing = false;
-        self.tray.set_tooltip("SeShotRec — Скриншот и запись экрана");
+        self.tray.set_state(TrayVisualState::Idle, "SeShotRec — Скриншот и запись экрана");
 
         let res = FINALIZE_RESULT.lock().ok().and_then(|mut g| g.take());
         if let Some(outcome) = res {

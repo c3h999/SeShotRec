@@ -190,6 +190,19 @@ impl LayeredSurface {
     where
         F: FnOnce(&ID2D1DCRenderTarget),
     {
+        self.draw_and_present_alpha(hwnd, pos, 255, draw_fn)
+    }
+
+    pub fn draw_and_present_alpha<F>(
+        &self,
+        hwnd: HWND,
+        pos: Option<POINT>,
+        master_alpha: u8,
+        draw_fn: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&ID2D1DCRenderTarget),
+    {
         let rc = RECT {
             left: 0,
             top: 0,
@@ -214,7 +227,7 @@ impl LayeredSurface {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: master_alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
 

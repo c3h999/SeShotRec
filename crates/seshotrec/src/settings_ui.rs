@@ -21,7 +21,7 @@ use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
     draw_button, draw_card, draw_combobox, draw_divider_h, draw_icon_badge, draw_panel_surface,
-    draw_status_pill, draw_text, draw_text_field, draw_toggle_switch, fill_rounded_rect,
+    draw_status_pill, draw_text, draw_text_field, draw_toggle_switch_animated, fill_rounded_rect,
     stroke_rounded_rect, ButtonStyle, UiRect,
 };
 use ssr_ui::win32_window::{
@@ -44,15 +44,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_SYSKEYDOWN, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    GetWindowLongPtrW, KillTimer, PostMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, SWP_NOZORDER, SW_SHOW,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN, WM_TIMER, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
+    WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const SETTINGS_CLASS: &str = "SeShotRec_SettingsWindow";
 const WM_UPDATE_CHECK_DONE: u32 = 0x8000 + 40;
+const TIMER_SETTINGS_ANIM: usize = 301;
 
 pub enum SettingsOutcome {
     Cancelled,
@@ -112,7 +114,10 @@ struct SettingsState {
     ffmpeg_resolved: Option<String>,
 
     scroll_y: f32,
+    target_scroll_y: f32,
     max_scroll: f32,
+    switch_anim: [f32; 7],
+    anim_running: bool,
     capturing_hotkey: Option<usize>,
     open_dropdown: Option<OpenDropdown>,
 
@@ -213,7 +218,18 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         is_admin_now: is_running_as_administrator(),
         ffmpeg_resolved,
         scroll_y: 0.0,
+        target_scroll_y: 0.0,
         max_scroll: 900.0,
+        switch_anim: [
+            if current.quick_save_on_ctrl_s { 1.0 } else { 0.0 },
+            if current.show_cursor_in_video { 1.0 } else { 0.0 },
+            if current.record_system_audio { 1.0 } else { 0.0 },
+            if current.record_microphone { 1.0 } else { 0.0 },
+            if current.show_notifications { 1.0 } else { 0.0 },
+            if current.autostart_with_windows { 1.0 } else { 0.0 },
+            if current.run_as_administrator { 1.0 } else { 0.0 },
+        ],
+        anim_running: false,
         capturing_hotkey: None,
         open_dropdown: None,
         checking_updates: false,
@@ -248,6 +264,59 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
 }
 
 impl SettingsState {
+    fn switch_targets(&self) -> [f32; 7] {
+        [
+            if self.draft.quick_save_on_ctrl_s { 1.0 } else { 0.0 },
+            if self.draft.show_cursor_in_video { 1.0 } else { 0.0 },
+            if self.draft.record_system_audio { 1.0 } else { 0.0 },
+            if self.draft.record_microphone { 1.0 } else { 0.0 },
+            if self.draft.show_notifications { 1.0 } else { 0.0 },
+            if self.draft.autostart_with_windows { 1.0 } else { 0.0 },
+            if self.draft.run_as_administrator { 1.0 } else { 0.0 },
+        ]
+    }
+
+    fn ensure_anim_timer(&mut self, hwnd: HWND) {
+        if !self.anim_running {
+            self.anim_running = true;
+            unsafe {
+                SetTimer(hwnd, TIMER_SETTINGS_ANIM, 15, None);
+            }
+        }
+    }
+
+    fn tick_animations(&mut self, hwnd: HWND) {
+        let mut active = false;
+        let sdiff = self.target_scroll_y - self.scroll_y;
+        if sdiff.abs() > 0.35 {
+            self.scroll_y += sdiff * 0.26;
+            active = true;
+        } else {
+            self.scroll_y = self.target_scroll_y;
+        }
+
+        let targets = self.switch_targets();
+        for i in 0..7 {
+            let d = targets[i] - self.switch_anim[i];
+            if d.abs() > 0.01 {
+                self.switch_anim[i] += d * 0.32;
+                active = true;
+            } else {
+                self.switch_anim[i] = targets[i];
+            }
+        }
+
+        if !active && self.anim_running {
+            self.anim_running = false;
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_SETTINGS_ANIM);
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+
     fn header_h(&self) -> f32 {
         76.0
     }
@@ -420,14 +489,35 @@ impl SettingsState {
                         .map(|p| p.to_string_lossy().into_owned());
                 }
             }
-            HitId::ToggleQuickSave => self.draft.quick_save_on_ctrl_s = !self.draft.quick_save_on_ctrl_s,
-            HitId::ToggleCursor => self.draft.show_cursor_in_video = !self.draft.show_cursor_in_video,
-            HitId::ToggleSysAudio => self.draft.record_system_audio = !self.draft.record_system_audio,
-            HitId::ToggleMic => self.draft.record_microphone = !self.draft.record_microphone,
+            HitId::ToggleQuickSave => {
+                self.draft.quick_save_on_ctrl_s = !self.draft.quick_save_on_ctrl_s;
+                self.ensure_anim_timer(hwnd);
+            }
+            HitId::ToggleCursor => {
+                self.draft.show_cursor_in_video = !self.draft.show_cursor_in_video;
+                self.ensure_anim_timer(hwnd);
+            }
+            HitId::ToggleSysAudio => {
+                self.draft.record_system_audio = !self.draft.record_system_audio;
+                self.ensure_anim_timer(hwnd);
+            }
+            HitId::ToggleMic => {
+                self.draft.record_microphone = !self.draft.record_microphone;
+                self.ensure_anim_timer(hwnd);
+            }
             HitId::Hotkey(idx) => self.capturing_hotkey = Some(idx),
-            HitId::ToggleNotifications => self.draft.show_notifications = !self.draft.show_notifications,
-            HitId::ToggleAutostart => self.draft.autostart_with_windows = !self.draft.autostart_with_windows,
-            HitId::ToggleAdmin => self.draft.run_as_administrator = !self.draft.run_as_administrator,
+            HitId::ToggleNotifications => {
+                self.draft.show_notifications = !self.draft.show_notifications;
+                self.ensure_anim_timer(hwnd);
+            }
+            HitId::ToggleAutostart => {
+                self.draft.autostart_with_windows = !self.draft.autostart_with_windows;
+                self.ensure_anim_timer(hwnd);
+            }
+            HitId::ToggleAdmin => {
+                self.draft.run_as_administrator = !self.draft.run_as_administrator;
+                self.ensure_anim_timer(hwnd);
+            }
             HitId::CheckUpdates => {
                 if !self.checking_updates {
                     self.checking_updates = true;
@@ -569,7 +659,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Быстрое сохранение по Ctrl+S",
                 "Сохраняет сразу в папку без диалога (Ctrl+Shift+S — «Сохранить как»)",
-                self.draft.quick_save_on_ctrl_s,
+                self.switch_anim[0],
                 HitId::ToggleQuickSave,
                 false,
             );
@@ -595,7 +685,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Показывать курсор мыши",
                 "Отображать указатель мыши на записанном видео",
-                self.draft.show_cursor_in_video,
+                self.switch_anim[1],
                 HitId::ToggleCursor,
                 false,
             );
@@ -626,7 +716,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Записывать системный звук",
                 "Звук из игр, браузера и приложений (WASAPI Loopback)",
-                self.draft.record_system_audio,
+                self.switch_anim[2],
                 HitId::ToggleSysAudio,
                 false,
             );
@@ -635,7 +725,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Записывать микрофон",
                 "Микшируется с системным звуком в единую дорожку",
-                self.draft.record_microphone,
+                self.switch_anim[3],
                 HitId::ToggleMic,
                 false,
             );
@@ -705,7 +795,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Показывать уведомления",
                 "Всплывающие окна после сохранения или копирования скриншотов и видео",
-                self.draft.show_notifications,
+                self.switch_anim[4],
                 HitId::ToggleNotifications,
                 false,
             );
@@ -714,7 +804,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Автозапуск с Windows",
                 "Автоматически запускать SeShotRec в трее при входе в систему",
-                self.draft.autostart_with_windows,
+                self.switch_anim[5],
                 HitId::ToggleAutostart,
                 false,
             );
@@ -723,7 +813,7 @@ impl SettingsState {
                 &rt, inner_x, ry, inner_w,
                 "Запускать с правами администратора",
                 "Горячие клавиши будут работать поверх админской консоли, Диспетчера задач и игр",
-                self.draft.run_as_administrator,
+                self.switch_anim[6],
                 HitId::ToggleAdmin,
                 self.is_admin_now,
             );
@@ -782,6 +872,7 @@ impl SettingsState {
             let total_content_h = y - content_start;
             self.max_scroll = (total_content_h - view_h).max(0.0);
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
+            self.target_scroll_y = self.target_scroll_y.clamp(0.0, self.max_scroll);
 
             // Render open ComboBox dropdown popup on top of scrolled cards
             if let Some(dd) = &self.open_dropdown {
@@ -885,7 +976,7 @@ impl SettingsState {
         w: f32,
         title: &str,
         subtitle: &str,
-        checked: bool,
+        anim_progress: f32,
         hit: HitId,
         show_admin_badge: bool,
     ) {
@@ -902,7 +993,7 @@ impl SettingsState {
         draw_text(rt, &self.ctx, UiRect::new(x, y + 20.0, text_w, 18.0), subtitle, &self.ctx.font_12, theme::TEXT_MUTED, false, false);
         let sw_r = UiRect::new(x + w - 44.0, y + 4.0, 44.0, 30.0);
         let full_row = UiRect::new(x, y, w, 38.0);
-        draw_toggle_switch(rt, sw_r, checked, self.hovered == Some(hit));
+        draw_toggle_switch_animated(rt, sw_r, anim_progress, self.hovered == Some(hit));
         self.scroll_hits.push((hit, full_row));
     }
 }
@@ -940,11 +1031,15 @@ unsafe extern "system" fn settings_wnd_proc(
                 let _ = ValidateRect(hwnd, None);
                 return LRESULT(0);
             }
+            WM_TIMER if wparam.0 == TIMER_SETTINGS_ANIM => {
+                st.tick_animations(hwnd);
+                return LRESULT(0);
+            }
             WM_MOUSEWHEEL => {
                 st.open_dropdown = None;
                 let delta = ((wparam.0 >> 16) as i16) as f32;
-                st.scroll_y = (st.scroll_y - delta * 0.45).clamp(0.0, st.max_scroll);
-                let _ = InvalidateRect(hwnd, None, false);
+                st.target_scroll_y = (st.target_scroll_y - delta * 0.65).clamp(0.0, st.max_scroll);
+                st.ensure_anim_timer(hwnd);
                 return LRESULT(0);
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -1060,6 +1155,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                let _ = KillTimer(hwnd, TIMER_SETTINGS_ANIM);
                 st.closed = true;
                 return LRESULT(0);
             }

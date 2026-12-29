@@ -327,48 +327,55 @@ fn button_colors(
     }
 }
 
+#[inline]
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+#[inline]
+pub fn lerp_color(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let t = t.clamp(0.0, 1.0);
+    D2D1_COLOR_F {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
 /// Studio Graphite Satin Silver toggle switch (matches v1.0.5 `ModernSwitchStyle` 1-to-1).
 pub fn draw_toggle_switch(rt: &ID2D1RenderTarget, rect: UiRect, checked: bool, hovered: bool) {
+    draw_toggle_switch_animated(rt, rect, if checked { 1.0 } else { 0.0 }, hovered);
+}
+
+/// Smoothly animated Studio Graphite toggle switch (`progress` in `0.0..=1.0`).
+pub fn draw_toggle_switch_animated(
+    rt: &ID2D1RenderTarget,
+    rect: UiRect,
+    progress: f32,
+    hovered: bool,
+) {
+    let t = progress.clamp(0.0, 1.0);
     let track_h = 22.0f32;
     let track_w = 40.0f32;
     let tx = rect.x + (rect.w - track_w) * 0.5;
     let ty = rect.y + (rect.h - track_h) * 0.5;
     let track = UiRect::new(tx, ty, track_w, track_h);
 
-    let track_bg = if checked {
-        if hovered {
-            theme::PRIMARY_CTA_HOVER
-        } else {
-            theme::PRIMARY_CTA_BG
-        }
-    } else if hovered {
-        theme::HOVER_BG
-    } else {
-        theme::CONTROL_BG
-    };
-    let track_border = if checked {
-        theme::PRIMARY_CTA_BG
-    } else if hovered {
-        theme::INPUT_BORDER
-    } else {
-        theme::PANEL_BORDER
-    };
+    let off_bg = if hovered { theme::HOVER_BG } else { theme::CONTROL_BG };
+    let on_bg = if hovered { theme::PRIMARY_CTA_HOVER } else { theme::PRIMARY_CTA_BG };
+    let track_bg = lerp_color(off_bg, on_bg, t);
+
+    let off_border = if hovered { theme::INPUT_BORDER } else { theme::PANEL_BORDER };
+    let track_border = lerp_color(off_border, theme::PRIMARY_CTA_BG, t);
 
     fill_rounded_rect(rt, track, track_h * 0.5, track_bg);
     stroke_rounded_rect(rt, track, track_h * 0.5, track_border, 1.0);
 
     let thumb_r = 7.5f32;
-    let cx = if checked {
-        tx + track_w - 3.5 - thumb_r
-    } else {
-        tx + 3.5 + thumb_r
-    };
+    let cx = lerp_f32(tx + 3.5 + thumb_r, tx + track_w - 3.5 - thumb_r, t);
     let cy = ty + track_h * 0.5;
-    let thumb_color = if checked {
-        theme::CANVAS_BG
-    } else {
-        theme::TEXT_MUTED
-    };
+    let thumb_color = lerp_color(theme::TEXT_MUTED, theme::CANVAS_BG, t);
     unsafe {
         if let Ok(brush) = rt.CreateSolidColorBrush(&thumb_color, None) {
             rt.FillEllipse(
@@ -378,6 +385,64 @@ pub fn draw_toggle_switch(rt: &ID2D1RenderTarget, rect: UiRect, checked: bool, h
                     radiusY: thumb_r,
                 },
                 &brush,
+            );
+        }
+    }
+}
+
+/// Crisp vector optical-size viewfinder emblem (`22x22` for HintBanner & small UI badges):
+/// 4 bright satin titanium corner brackets + crisp crimson recording lens dot.
+pub fn draw_viewfinder_badge(rt: &ID2D1RenderTarget, ctx: &D2dContext, rect: UiRect) {
+    // Dark graphite housing with crisp titanium hairline border
+    fill_rounded_rect(rt, rect, 6.0, theme::color_rgb(0x16181E));
+    stroke_rounded_rect(rt, rect, 6.0, theme::INPUT_BORDER, 1.0);
+
+    let inset = rect.w * 0.21;
+    let arm = rect.w * 0.21;
+    let l = rect.x + inset;
+    let t = rect.y + inset;
+    let r = rect.right() - inset;
+    let b = rect.bottom() - inset;
+
+    unsafe {
+        if let Ok(br) = rt.CreateSolidColorBrush(&theme::TEXT_PRIMARY, None) {
+            let sw = (rect.w * 0.082).max(1.6);
+            // Top-left
+            rt.DrawLine(D2D_POINT_2F { x: l, y: t + arm }, D2D_POINT_2F { x: l, y: t }, &br, sw, &ctx.stroke_round);
+            rt.DrawLine(D2D_POINT_2F { x: l, y: t }, D2D_POINT_2F { x: l + arm, y: t }, &br, sw, &ctx.stroke_round);
+            // Top-right
+            rt.DrawLine(D2D_POINT_2F { x: r - arm, y: t }, D2D_POINT_2F { x: r, y: t }, &br, sw, &ctx.stroke_round);
+            rt.DrawLine(D2D_POINT_2F { x: r, y: t }, D2D_POINT_2F { x: r, y: t + arm }, &br, sw, &ctx.stroke_round);
+            // Bottom-left
+            rt.DrawLine(D2D_POINT_2F { x: l, y: b - arm }, D2D_POINT_2F { x: l, y: b }, &br, sw, &ctx.stroke_round);
+            rt.DrawLine(D2D_POINT_2F { x: l, y: b }, D2D_POINT_2F { x: l + arm, y: b }, &br, sw, &ctx.stroke_round);
+            // Bottom-right
+            rt.DrawLine(D2D_POINT_2F { x: r - arm, y: b }, D2D_POINT_2F { x: r, y: b }, &br, sw, &ctx.stroke_round);
+            rt.DrawLine(D2D_POINT_2F { x: r, y: b }, D2D_POINT_2F { x: r, y: b - arm }, &br, sw, &ctx.stroke_round);
+        }
+
+        // Crisp crimson recording lens dot in center with subtle specular highlight
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let dot_r = rect.w * 0.145;
+        if let Ok(red) = rt.CreateSolidColorBrush(&theme::color_rgb(0xE64555), None) {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: dot_r,
+                    radiusY: dot_r,
+                },
+                &red,
+            );
+        }
+        if let Ok(hi) = rt.CreateSolidColorBrush(&theme::color_argb(0x99FFD0D6), None) {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx - dot_r * 0.28, y: cy - dot_r * 0.28 },
+                    radiusX: dot_r * 0.32,
+                    radiusY: dot_r * 0.32,
+                },
+                &hi,
             );
         }
     }

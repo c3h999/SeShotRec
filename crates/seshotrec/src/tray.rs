@@ -9,25 +9,32 @@ use ssr_ui::win32_window::{
     window_dpi, LayeredSurface,
 };
 use std::cell::RefCell;
+use std::ffi::c_void;
+use std::time::Instant;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HDC,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HICON, SW_SHOW, WM_ACTIVATE,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCDESTROY, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, KillTimer, PostMessageW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HICON, ICONINFO,
+    SM_CXSMICON, SW_SHOW, WM_ACTIVATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-pub const WM_TRAY_CALLBACK: u32 = 0x8000 + 10; // WM_APP + 10
+pub const WM_TRAY_CALLBACK: u32 = 0x8000 + 10;
 pub const WM_MENU_ACTION: u32 = 0x8000 + 11;
 
 pub const MENU_ACTION_CAPTURE: usize = 1;
@@ -37,20 +44,47 @@ pub const MENU_ACTION_OPEN_VIDEOS: usize = 4;
 pub const MENU_ACTION_SETTINGS: usize = 5;
 pub const MENU_ACTION_EXIT: usize = 6;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayVisualState {
+    Idle,
+    Recording,
+    Paused,
+}
+
 pub struct TrayIcon {
     hwnd: HWND,
     id: u32,
-    icon: HICON,
+    icon_idle: HICON,
+    icon_recording: HICON,
+    icon_paused: HICON,
+    current_icon: HICON,
+    owns_custom_icons: bool,
     added: bool,
 }
 
 impl TrayIcon {
     pub fn new(hwnd: HWND) -> Self {
-        let icon = load_embedded_app_icon();
+        let sz = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64);
+        let idle = create_optical_tray_icon(sz, TrayVisualState::Idle);
+        let rec = create_optical_tray_icon(sz, TrayVisualState::Recording);
+        let paused = create_optical_tray_icon(sz, TrayVisualState::Paused);
+
+        let (icon_idle, icon_recording, icon_paused, owns) = match (idle, rec, paused) {
+            (Some(i), Some(r), Some(p)) => (i, r, p, true),
+            _ => {
+                let fallback = load_embedded_app_icon();
+                (fallback, fallback, fallback, false)
+            }
+        };
+
         let mut tray = Self {
             hwnd,
             id: 1,
-            icon,
+            icon_idle,
+            icon_recording,
+            icon_paused,
+            current_icon: icon_idle,
+            owns_custom_icons: owns,
             added: false,
         };
         tray.add("SeShotRec — Скриншот и запись экрана");
@@ -64,7 +98,7 @@ impl TrayIcon {
             uID: self.id,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY_CALLBACK,
-            hIcon: self.icon,
+            hIcon: self.current_icon,
             ..Default::default()
         };
         let wide: Vec<u16> = tip.encode_utf16().take(nid.szTip.len() - 1).collect();
@@ -79,7 +113,12 @@ impl TrayIcon {
         }
     }
 
-    pub fn set_tooltip(&mut self, tip: &str) {
+    pub fn set_state(&mut self, state: TrayVisualState, tip: &str) {
+        self.current_icon = match state {
+            TrayVisualState::Idle => self.icon_idle,
+            TrayVisualState::Recording => self.icon_recording,
+            TrayVisualState::Paused => self.icon_paused,
+        };
         if !self.added {
             return;
         }
@@ -104,14 +143,145 @@ impl Drop for TrayIcon {
             }
             self.added = false;
         }
+        if self.owns_custom_icons {
+            unsafe {
+                let _ = DestroyIcon(self.icon_idle);
+                let _ = DestroyIcon(self.icon_recording);
+                let _ = DestroyIcon(self.icon_paused);
+            }
+        }
+    }
+}
+
+/// Renders an ultra-crisp, pixel-grid-aligned optical-size tray icon (Option 1):
+/// 4 bright satin titanium corner brackets (`#F3F4F6`) with a 1px dark contrast halo
+/// (legible on both dark & light Windows taskbars) + crisp center lens dot
+/// (crimson in Idle, vivid pulsing red in Recording, warm amber in Paused).
+fn create_optical_tray_icon(size: i32, state: TrayVisualState) -> Option<HICON> {
+    let s = size.max(16) as usize;
+    let mut bgra = vec![0u8; s * s * 4];
+
+    let set_px = |buf: &mut [u8], x: i32, y: i32, r: u8, g: u8, b: u8, a: u8| {
+        if x < 0 || y < 0 || x >= s as i32 || y >= s as i32 {
+            return;
+        }
+        let idx = ((y as usize) * s + (x as usize)) * 4;
+        // Alpha-over blend in straight alpha
+        let src_a = a as f32 / 255.0;
+        let dst_a = buf[idx + 3] as f32 / 255.0;
+        let out_a = src_a + dst_a * (1.0 - src_a);
+        if out_a > 0.001 {
+            let out_b = (b as f32 * src_a + buf[idx] as f32 * dst_a * (1.0 - src_a)) / out_a;
+            let out_g = (g as f32 * src_a + buf[idx + 1] as f32 * dst_a * (1.0 - src_a)) / out_a;
+            let out_r = (r as f32 * src_a + buf[idx + 2] as f32 * dst_a * (1.0 - src_a)) / out_a;
+            buf[idx] = out_b.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = out_g.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = out_r.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    };
+
+    // Grid metrics proportional to icon size (exact integer pixels on 16/20/24/32px!)
+    let pad = ((s as f32) * 0.06).round() as i32; // 1px on 16px, 2px on 32px
+    let thick = ((s as f32) / 8.0).round().max(2.0) as i32; // 2px on 16px, 3px on 24px, 4px on 32px
+    let arm = ((s as f32) * 0.34).round().max(5.0) as i32; // 5px on 16px, 8px on 24px, 11px on 32px
+    let max_c = s as i32 - 1 - pad;
+
+    // 1. Subtle dark rounded backing squircle so brackets & dot pop on light AND dark taskbars
+    let cx = (s as f32 - 1.0) * 0.5;
+    let cy = (s as f32 - 1.0) * 0.5;
+    let half = (s as f32) * 0.5 - 0.5;
+    let corner_r = (s as f32) * 0.24;
+    for y in 0..s as i32 {
+        for x in 0..s as i32 {
+            let dx = (x as f32 - cx).abs() - (half - corner_r);
+            let dy = (y as f32 - cy).abs() - (half - corner_r);
+            let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - corner_r;
+            if dist <= 0.5 {
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                set_px(&mut bgra, x, y, 0x16, 0x18, 0x1E, (cov * 235.0) as u8);
+            }
+        }
+    }
+
+    // 2. Four crisp satin-white corner viewfinder brackets (exact pixel-aligned rectangles)
+    let fill_rect = |buf: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32| {
+        for yy in y0..=y1 {
+            for xx in x0..=x1 {
+                set_px(buf, xx, yy, 0xF3, 0xF4, 0xF6, 255);
+            }
+        }
+    };
+    let b_pad = pad + 1;
+    let b_max = max_c - 1;
+    // Top-left
+    fill_rect(&mut bgra, b_pad, b_pad, b_pad + arm - 1, b_pad + thick - 1);
+    fill_rect(&mut bgra, b_pad, b_pad, b_pad + thick - 1, b_pad + arm - 1);
+    // Top-right
+    fill_rect(&mut bgra, b_max - arm + 1, b_pad, b_max, b_pad + thick - 1);
+    fill_rect(&mut bgra, b_max - thick + 1, b_pad, b_max, b_pad + arm - 1);
+    // Bottom-left
+    fill_rect(&mut bgra, b_pad, b_max - thick + 1, b_pad + arm - 1, b_max);
+    fill_rect(&mut bgra, b_pad, b_max - arm + 1, b_pad + thick - 1, b_max);
+    // Bottom-right
+    fill_rect(&mut bgra, b_max - arm + 1, b_max - thick + 1, b_max, b_max);
+    fill_rect(&mut bgra, b_max - thick + 1, b_max - arm + 1, b_max, b_max);
+
+    // 3. Crisp center lens/status dot (anti-aliased SDF circle)
+    let (dr, dg, db, radius) = match state {
+        TrayVisualState::Idle => (0xE6u8, 0x45u8, 0x55u8, (s as f32) * 0.195),
+        TrayVisualState::Recording => (0xFFu8, 0x3Bu8, 0x4Eu8, (s as f32) * 0.235),
+        TrayVisualState::Paused => (0xECu8, 0xB8u8, 0x45u8, (s as f32) * 0.22),
+    };
+    for y in 0..s as i32 {
+        for x in 0..s as i32 {
+            let d = (x as f32 - cx).hypot(y as f32 - cy) - radius;
+            if d < 0.75 {
+                let cov = ((0.75 - d) / 1.5).clamp(0.0, 1.0);
+                set_px(&mut bgra, x, y, dr, dg, db, (cov * 255.0) as u8);
+            }
+        }
+    }
+
+    unsafe {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size,
+                biHeight: -size, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let hcolor = CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+        }
+        let hmask = CreateBitmap(size, size, 1, 1, None);
+        let ii = ICONINFO {
+            fIcon: BOOL(1),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: hmask,
+            hbmColor: hcolor,
+        };
+        let hicon = CreateIconIndirect(&ii).ok();
+        let _ = DeleteObject(hcolor);
+        let _ = DeleteObject(hmask);
+        hicon
     }
 }
 
 // ============================================================
-// Custom Studio Graphite Floating Tray Menu (Direct2D Layered)
+// Custom Studio Graphite Floating Tray Menu (Smooth Fade + Slide)
 // ============================================================
 
 const TRAY_MENU_CLASS: &str = "SeShotRec_TrayMenuWindow";
+const TIMER_MENU_ANIM: usize = 2;
 
 #[derive(Clone, Copy)]
 struct MenuItemDef {
@@ -130,6 +300,9 @@ struct TrayMenuState {
     panel_rect: UiRect,
     items: Vec<MenuItemDef>,
     dividers: Vec<f32>,
+    target_pos: POINT,
+    anim_start: Instant,
+    anim_done: bool,
     hovered: Option<usize>,
     pressed: Option<usize>,
     tracking_mouse: bool,
@@ -157,7 +330,7 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
         return;
     };
 
-    let pad = 12.0f32; // shadow margin
+    let pad = 12.0f32;
     let panel_w = 264.0f32;
     let inner_pad = 6.0f32;
     let row_h = 34.0f32;
@@ -211,14 +384,8 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
             PCWSTR(cls.as_ptr()),
             PCWSTR::null(),
             WS_POPUP,
-            0,
-            0,
-            10,
-            10,
-            None,
-            None,
-            module_handle(),
-            None,
+            0, 0, 10, 10,
+            None, None, module_handle(), None,
         )
     } {
         Ok(h) => h,
@@ -230,28 +397,19 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
     let h_px = dip_to_px(total_h, dpi);
 
     let Ok(surface) = LayeredSurface::new(&ctx, w_px, h_px, dpi) else {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        unsafe { let _ = DestroyWindow(hwnd); }
         return;
     };
 
     let wa = primary_work_area();
     let mut x_px = cursor.x - w_px + dip_to_px(18.0, dpi);
     let mut y_px = cursor.y - h_px + dip_to_px(8.0, dpi);
-    if x_px < wa.left {
-        x_px = wa.left + 6;
-    }
-    if x_px + w_px > wa.right {
-        x_px = wa.right - w_px - 6;
-    }
-    if y_px < wa.top {
-        y_px = cursor.y + 4;
-    }
-    if y_px + h_px > wa.bottom {
-        y_px = wa.bottom - h_px - 4;
-    }
+    if x_px < wa.left { x_px = wa.left + 6; }
+    if x_px + w_px > wa.right { x_px = wa.right - w_px - 6; }
+    if y_px < wa.top { y_px = cursor.y + 4; }
+    if y_px + h_px > wa.bottom { y_px = wa.bottom - h_px - 4; }
 
+    let target_pos = POINT { x: x_px, y: y_px };
     let state = Box::new(TrayMenuState {
         owner_hwnd,
         ctx,
@@ -260,6 +418,9 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
         panel_rect,
         items,
         dividers,
+        target_pos,
+        anim_start: Instant::now(),
+        anim_done: false,
         hovered: None,
         pressed: None,
         tracking_mouse: false,
@@ -268,9 +429,10 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
     let state_ptr = Box::into_raw(state);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-        render_tray_menu(hwnd, &mut *state_ptr, Some(POINT { x: x_px, y: y_px }));
+        render_tray_menu(hwnd, &mut *state_ptr);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
+        SetTimer(hwnd, TIMER_MENU_ANIM, 15, None);
     }
 
     ACTIVE_MENU_HWND.with(|cell| {
@@ -278,7 +440,23 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
     });
 }
 
-fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState, pos: Option<POINT>) {
+fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState) {
+    let raw_t = (st.anim_start.elapsed().as_secs_f32() / 0.13).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - raw_t).powi(3); // cubic ease-out
+    if raw_t >= 1.0 && !st.anim_done {
+        st.anim_done = true;
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_MENU_ANIM);
+        }
+    }
+
+    let slide_px = ((1.0 - eased) * dip_to_px(8.0, st.surface.dpi) as f32).round() as i32;
+    let pos = Some(POINT {
+        x: st.target_pos.x,
+        y: st.target_pos.y + slide_px,
+    });
+    let alpha = (eased * 255.0).round().clamp(1.0, 255.0) as u8;
+
     let panel = st.panel_rect;
     let items = &st.items;
     let dividers = &st.dividers;
@@ -287,7 +465,7 @@ fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState, pos: Option<POINT>) {
     let ctx = &st.ctx;
     let icons = &mut st.icons;
 
-    let _ = st.surface.draw_and_present(hwnd, pos, |dc_rt| {
+    let _ = st.surface.draw_and_present_alpha(hwnd, pos, alpha, |dc_rt| {
         let rt: ID2D1RenderTarget = dc_rt.clone().into();
         unsafe {
             rt.Clear(Some(&theme::TRANSPARENT));
@@ -302,26 +480,13 @@ fn render_tray_menu(hwnd: HWND, st: &mut TrayMenuState, pos: Option<POINT>) {
             let is_hov = hovered == Some(idx);
             let is_prs = pressed == Some(idx);
             let style = if item.danger {
-                if is_hov || is_prs {
-                    ButtonStyle::DangerSubtle
-                } else {
-                    ButtonStyle::Ghost
-                }
+                if is_hov || is_prs { ButtonStyle::DangerSubtle } else { ButtonStyle::Ghost }
             } else {
                 ButtonStyle::Ghost
             };
             draw_button(
-                &rt,
-                ctx,
-                icons,
-                item.rect,
-                Some(item.icon),
-                item.label,
-                style,
-                is_hov,
-                is_prs,
-                true,
-                true,
+                &rt, ctx, icons, item.rect, Some(item.icon), item.label, style,
+                is_hov, is_prs, true, true,
             );
         }
     });
@@ -337,17 +502,19 @@ unsafe extern "system" fn tray_menu_wnd_proc(
     if !ptr.is_null() {
         let st = &mut *ptr;
         match msg {
+            WM_TIMER if wparam.0 == TIMER_MENU_ANIM => {
+                render_tray_menu(hwnd, st);
+                return LRESULT(0);
+            }
             WM_ACTIVATE => {
                 if (wparam.0 & 0xFFFF) == 0 {
                     let _ = DestroyWindow(hwnd);
                 }
                 return LRESULT(0);
             }
-            WM_KEYDOWN => {
-                if wparam.0 as u16 == VK_ESCAPE.0 {
-                    let _ = DestroyWindow(hwnd);
-                    return LRESULT(0);
-                }
+            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
             }
             WM_MOUSEMOVE => {
                 if !st.tracking_mouse {
@@ -365,7 +532,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 let new_hov = st.items.iter().position(|it| it.rect.contains(x, y));
                 if new_hov != st.hovered {
                     st.hovered = new_hov;
-                    render_tray_menu(hwnd, st, None);
+                    render_tray_menu(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -374,7 +541,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 if st.hovered.is_some() || st.pressed.is_some() {
                     st.hovered = None;
                     st.pressed = None;
-                    render_tray_menu(hwnd, st, None);
+                    render_tray_menu(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -382,7 +549,7 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
                 st.pressed = st.items.iter().position(|it| it.rect.contains(x, y));
-                render_tray_menu(hwnd, st, None);
+                render_tray_menu(hwnd, st);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -399,10 +566,11 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                     }
                 }
                 st.pressed = None;
-                render_tray_menu(hwnd, st, None);
+                render_tray_menu(hwnd, st);
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                let _ = KillTimer(hwnd, TIMER_MENU_ANIM);
                 ACTIVE_MENU_HWND.with(|cell| {
                     if *cell.borrow() == Some(hwnd) {
                         *cell.borrow_mut() = None;

@@ -13,12 +13,12 @@ use ssr_core::annotations::{
 use ssr_core::image_export::{render_annotated_region, BgraFrame};
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::to_wide_null;
-use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext};
+use ssr_ui::d2d::{create_bitmap_from_bgra, D2dContext};
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
-    draw_button, draw_divider_h, draw_divider_v, draw_panel_surface, draw_text, fill_rounded_rect,
-    stroke_rounded_rect, ButtonStyle, UiRect,
+    draw_button, draw_divider_h, draw_divider_v, draw_panel_surface, draw_text,
+    draw_viewfinder_badge, fill_rounded_rect, stroke_rounded_rect, ButtonStyle, UiRect,
 };
 use ssr_ui::win32_window::{module_handle, px_to_dip, register_window_class, window_dpi};
 use windows::core::PCWSTR;
@@ -43,7 +43,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const OVERLAY_CLASS: &str = "SeShotRec_SelectionOverlay";
 
 pub enum OverlayOutcome {
@@ -112,8 +111,9 @@ struct OverlayState {
     ctx: D2dContext,
     rt: ID2D1HwndRenderTarget,
     bg_bitmap: ID2D1Bitmap,
-    logo_bitmap: Option<ID2D1Bitmap>,
     icons: IconCache,
+    blur_cache: Vec<Vec<(D2D_RECT_F, D2D1_COLOR_F)>>,
+    blur_cache_len: usize,
 
     has_selection: bool,
     selection: UiRect,
@@ -208,10 +208,6 @@ where
         return OverlayOutcome::Cancelled;
     };
 
-    let logo_bitmap = decode_png_to_premul_bgra(LOGO_PNG_BYTES)
-        .ok()
-        .and_then(|(w, h, px)| create_bitmap_from_bgra(&base_rt, w, h, &px).ok());
-
     let width_dip = px_to_dip(virtual_bounds.width, dpi);
     let height_dip = px_to_dip(virtual_bounds.height, dpi);
 
@@ -224,8 +220,9 @@ where
         ctx,
         rt,
         bg_bitmap,
-        logo_bitmap,
         icons: IconCache::new(),
+        blur_cache: Vec::new(),
+        blur_cache_len: 0,
         has_selection: false,
         selection: UiRect::default(),
         drag_mode: DragMode::None,
@@ -650,18 +647,8 @@ impl OverlayState {
         let mut x = hint.x + 14.0;
         let cy = hint.y + hint_h * 0.5;
 
-        // Brand Logo 22x22
-        if let Some(logo) = &self.logo_bitmap {
-            let lrc = D2D_RECT_F {
-                left: x,
-                top: cy - 11.0,
-                right: x + 22.0,
-                bottom: cy + 11.0,
-            };
-            unsafe {
-                rt.DrawBitmap(logo, Some(&lrc), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-            }
-        }
+        // Crisp optical-size vector viewfinder emblem (22x22 — razor sharp at any DPI)
+        draw_viewfinder_badge(rt, &self.ctx, UiRect::new(x, cy - 11.0, 22.0, 22.0));
         x += 32.0;
 
         let t1 = "Выделите область мышью";
@@ -734,11 +721,20 @@ impl OverlayState {
             if !self.has_selection {
                 self.draw_hint_banner(&rt);
             } else {
+                // Keep blur block cache synchronized with history length (zero CPU work during mouse moves)
+                self.sync_blur_cache();
+
                 // Live annotations clipped to selection
                 let clip_rect = self.selection.to_d2d();
                 rt.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                for item in self.history.items() {
-                    self.draw_annotation_preview(&rt, item);
+                for (idx, item) in self.history.items().iter().enumerate() {
+                    if item.tool == AnnotationTool::Blur {
+                        if let Some(blocks) = self.blur_cache.get(idx) {
+                            draw_cached_blur(&rt, blocks);
+                        }
+                    } else {
+                        self.draw_annotation_preview(&rt, item);
+                    }
                 }
                 if let Some(active) = &self.active_item {
                     self.draw_annotation_preview(&rt, active);
@@ -802,6 +798,89 @@ impl OverlayState {
         }
     }
 
+    fn sync_blur_cache(&mut self) {
+        let count = self.history.items().len();
+        if count == self.blur_cache_len {
+            return;
+        }
+        self.blur_cache.truncate(count);
+        for idx in self.blur_cache.len()..count {
+            let item = &self.history.items()[idx];
+            if item.tool == AnnotationTool::Blur {
+                self.blur_cache.push(self.compute_blur_blocks(item));
+            } else {
+                self.blur_cache.push(Vec::new());
+            }
+        }
+        self.blur_cache_len = count;
+    }
+
+    fn compute_blur_blocks(&self, item: &AnnotationItem) -> Vec<(D2D_RECT_F, D2D1_COLOR_F)> {
+        let b = item.bounds();
+        let (rx, ry, rw, rh) = (b.x as f32, b.y as f32, b.width as f32, b.height as f32);
+        if rw < 2.0 || rh < 2.0 {
+            return Vec::new();
+        }
+        let sx = self.screen.width as f32 / self.width_dip.max(1.0);
+        let sy = self.screen.height as f32 / self.height_dip.max(1.0);
+        let block = 12.0f32;
+        let stride = (self.screen.width as usize) * 4;
+        let mut out = Vec::new();
+
+        let mut by = ry;
+        while by < ry + rh {
+            let bh = block.min(ry + rh - by);
+            let mut bx = rx;
+            while bx < rx + rw {
+                let bw = block.min(rx + rw - bx);
+                let px0 = ((bx * sx) as i32).clamp(0, self.screen.width as i32 - 1) as usize;
+                let py0 = ((by * sy) as i32).clamp(0, self.screen.height as i32 - 1) as usize;
+                let px1 = (((bx + bw) * sx) as i32).clamp(px0 as i32 + 1, self.screen.width as i32) as usize;
+                let py1 = (((by + bh) * sy) as i32).clamp(py0 as i32 + 1, self.screen.height as i32) as usize;
+
+                let mut sb = 0u64;
+                let mut sg = 0u64;
+                let mut sr = 0u64;
+                let mut cnt = 0u64;
+                let step_x = ((px1 - px0) / 4).max(1);
+                let step_y = ((py1 - py0) / 4).max(1);
+                let mut py = py0;
+                while py < py1 {
+                    let row = py * stride;
+                    let mut px = px0;
+                    while px < px1 {
+                        let idx = row + px * 4;
+                        sb += self.screen.pixels[idx] as u64;
+                        sg += self.screen.pixels[idx + 1] as u64;
+                        sr += self.screen.pixels[idx + 2] as u64;
+                        cnt += 1;
+                        px += step_x;
+                    }
+                    py += step_y;
+                }
+                if cnt > 0 {
+                    out.push((
+                        D2D_RECT_F {
+                            left: bx,
+                            top: by,
+                            right: bx + bw + 0.5,
+                            bottom: by + bh + 0.5,
+                        },
+                        D2D1_COLOR_F {
+                            r: (sr / cnt) as f32 / 255.0,
+                            g: (sg / cnt) as f32 / 255.0,
+                            b: (sb / cnt) as f32 / 255.0,
+                            a: 1.0,
+                        },
+                    ));
+                }
+                bx += block;
+            }
+            by += block;
+        }
+        out
+    }
+
     fn draw_annotation_preview(&self, rt: &ID2D1RenderTarget, item: &AnnotationItem) {
         let color = theme::color_from_rgba(item.color);
         let stroke = item.thickness as f32;
@@ -810,74 +889,8 @@ impl OverlayState {
             match item.tool {
                 AnnotationTool::Select => {}
                 AnnotationTool::Blur => {
-                    // Real pixelated mosaic sampled directly from the frozen screen buffer!
-                    let b = item.bounds();
-                    let rx = b.x as f32;
-                    let ry = b.y as f32;
-                    let rw = b.width as f32;
-                    let rh = b.height as f32;
-                    if rw < 2.0 || rh < 2.0 {
-                        return;
-                    }
-                    let sx = self.screen.width as f32 / self.width_dip.max(1.0);
-                    let sy = self.screen.height as f32 / self.height_dip.max(1.0);
-                    let block = 12.0f32;
-                    let stride = (self.screen.width as usize) * 4;
-
-                    let mut by = ry;
-                    while by < ry + rh {
-                        let bh = block.min(ry + rh - by);
-                        let mut bx = rx;
-                        while bx < rx + rw {
-                            let bw = block.min(rx + rw - bx);
-                            let px0 = ((bx * sx) as i32).clamp(0, self.screen.width as i32 - 1) as usize;
-                            let py0 = ((by * sy) as i32).clamp(0, self.screen.height as i32 - 1) as usize;
-                            let px1 = (((bx + bw) * sx) as i32).clamp(px0 as i32 + 1, self.screen.width as i32) as usize;
-                            let py1 = (((by + bh) * sy) as i32).clamp(py0 as i32 + 1, self.screen.height as i32) as usize;
-
-                            let mut sb = 0u64;
-                            let mut sg = 0u64;
-                            let mut sr = 0u64;
-                            let mut cnt = 0u64;
-                            let step_x = ((px1 - px0) / 4).max(1);
-                            let step_y = ((py1 - py0) / 4).max(1);
-                            let mut py = py0;
-                            while py < py1 {
-                                let row = py * stride;
-                                let mut px = px0;
-                                while px < px1 {
-                                    let idx = row + px * 4;
-                                    sb += self.screen.pixels[idx] as u64;
-                                    sg += self.screen.pixels[idx + 1] as u64;
-                                    sr += self.screen.pixels[idx + 2] as u64;
-                                    cnt += 1;
-                                    px += step_x;
-                                }
-                                py += step_y;
-                            }
-                            if cnt > 0 {
-                                let c = D2D1_COLOR_F {
-                                    r: (sr / cnt) as f32 / 255.0,
-                                    g: (sg / cnt) as f32 / 255.0,
-                                    b: (sb / cnt) as f32 / 255.0,
-                                    a: 1.0,
-                                };
-                                if let Ok(br) = rt.CreateSolidColorBrush(&c, None) {
-                                    rt.FillRectangle(
-                                        &D2D_RECT_F {
-                                            left: bx,
-                                            top: by,
-                                            right: bx + bw + 0.5,
-                                            bottom: by + bh + 0.5,
-                                        },
-                                        &br,
-                                    );
-                                }
-                            }
-                            bx += block;
-                        }
-                        by += block;
-                    }
+                    let blocks = self.compute_blur_blocks(item);
+                    draw_cached_blur(rt, &blocks);
                 }
                 AnnotationTool::Pen => {
                     if item.points.len() >= 2 {
@@ -1126,6 +1139,17 @@ impl OverlayState {
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+}
+
+fn draw_cached_blur(rt: &ID2D1RenderTarget, blocks: &[(D2D_RECT_F, D2D1_COLOR_F)]) {
+    unsafe {
+        if let Ok(br) = rt.CreateSolidColorBrush(&theme::WHITE, None) {
+            for &(rect, color) in blocks {
+                br.SetColor(&color);
+                rt.FillRectangle(&rect, &br);
             }
         }
     }

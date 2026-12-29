@@ -17,7 +17,7 @@ use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
     draw_button, draw_card, draw_divider_h, draw_icon_badge, draw_progress_bar, draw_status_pill,
-    draw_text, draw_text_field, draw_toggle_switch, fill_rounded_rect, stroke_rounded_rect,
+    draw_text, draw_text_field, draw_toggle_switch_animated, fill_rounded_rect, stroke_rounded_rect,
     ButtonStyle, UiRect,
 };
 use ssr_ui::win32_window::{
@@ -38,17 +38,18 @@ use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, PostMessageW, PostQuitMessage, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, GWLP_USERDATA, MSG,
-    SPI_GETWORKAREA, SWP_NOZORDER, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    GWLP_USERDATA, MSG, SPI_GETWORKAREA, SWP_NOZORDER, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_TIMER, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const SETUP_CLASS: &str = "SeShotRec_SetupWindow";
 const WM_INSTALL_PROGRESS: u32 = 0x8000 + 50;
 const WM_INSTALL_DONE: u32 = 0x8000 + 51;
+const TIMER_SETUP_ANIM: usize = 401;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupHit {
@@ -84,6 +85,9 @@ struct SetupState {
     ffmpeg_path: Option<String>,
     launch_after_install: bool,
     phase: Phase,
+    switch_anim: [f32; 5],
+    display_pct: f32,
+    anim_running: bool,
 
     progress_state: Arc<Mutex<(u32, String)>>,
     result_slot: Arc<Mutex<Option<Result<PathBuf, String>>>>,
@@ -159,6 +163,7 @@ fn main() {
         .ok()
         .and_then(|(w, h, px)| create_bitmap_from_bgra(&base_rt, w, h, &px).ok());
 
+    let default_opts = InstallOptions::default();
     let mut state = Box::new(SetupState {
         ctx,
         rt,
@@ -167,7 +172,16 @@ fn main() {
         dpi,
         w_dip,
         h_dip,
-        options: InstallOptions::default(),
+        switch_anim: [
+            if default_opts.create_desktop_shortcut { 1.0 } else { 0.0 },
+            if default_opts.create_start_menu_shortcut { 1.0 } else { 0.0 },
+            if default_opts.enable_autostart { 1.0 } else { 0.0 },
+            if default_opts.install_ffmpeg_if_missing { 1.0 } else { 0.0 },
+            1.0,
+        ],
+        display_pct: 0.0,
+        anim_running: false,
+        options: default_opts,
         ffmpeg_path,
         launch_after_install: true,
         phase: Phase::Configure,
@@ -197,6 +211,54 @@ fn main() {
 }
 
 impl SetupState {
+    fn ensure_anim(&mut self, hwnd: HWND) {
+        if !self.anim_running {
+            self.anim_running = true;
+            unsafe {
+                SetTimer(hwnd, TIMER_SETUP_ANIM, 15, None);
+            }
+        }
+    }
+
+    fn tick_anim(&mut self, hwnd: HWND) {
+        let targets = [
+            if self.options.create_desktop_shortcut { 1.0 } else { 0.0 },
+            if self.options.create_start_menu_shortcut { 1.0 } else { 0.0 },
+            if self.options.enable_autostart { 1.0 } else { 0.0 },
+            if self.options.install_ffmpeg_if_missing { 1.0 } else { 0.0 },
+            if self.launch_after_install { 1.0 } else { 0.0 },
+        ];
+        let mut active = false;
+        for i in 0..5 {
+            let d = targets[i] - self.switch_anim[i];
+            if d.abs() > 0.01 {
+                self.switch_anim[i] += d * 0.32;
+                active = true;
+            } else {
+                self.switch_anim[i] = targets[i];
+            }
+        }
+        if self.phase == Phase::Installing {
+            let target_pct = self.progress_state.lock().map(|g| g.0 as f32).unwrap_or(0.0);
+            let dp = target_pct - self.display_pct;
+            if dp.abs() > 0.2 {
+                self.display_pct += dp * 0.18;
+                active = true;
+            } else {
+                self.display_pct = target_pct;
+            }
+        }
+        if !active && self.anim_running {
+            self.anim_running = false;
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_SETUP_ANIM);
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+
     fn hit(&self, x: f32, y: f32) -> Option<SetupHit> {
         for &(id, r) in &self.hits {
             if r.contains(x, y) {
@@ -249,18 +311,23 @@ impl SetupState {
             }
             SetupHit::ToggleDesktop if self.phase == Phase::Configure => {
                 self.options.create_desktop_shortcut = !self.options.create_desktop_shortcut;
+                self.ensure_anim(hwnd);
             }
             SetupHit::ToggleStartMenu if self.phase == Phase::Configure => {
                 self.options.create_start_menu_shortcut = !self.options.create_start_menu_shortcut;
+                self.ensure_anim(hwnd);
             }
             SetupHit::ToggleAutostart if self.phase == Phase::Configure => {
                 self.options.enable_autostart = !self.options.enable_autostart;
+                self.ensure_anim(hwnd);
             }
             SetupHit::ToggleFfmpeg if self.phase == Phase::Configure && self.ffmpeg_path.is_none() => {
                 self.options.install_ffmpeg_if_missing = !self.options.install_ffmpeg_if_missing;
+                self.ensure_anim(hwnd);
             }
             SetupHit::ToggleLaunchAfter if self.phase == Phase::Done => {
                 self.launch_after_install = !self.launch_after_install;
+                self.ensure_anim(hwnd);
             }
             SetupHit::Install if self.phase == Phase::Configure || self.phase == Phase::Error => {
                 self.start_install(hwnd);
@@ -334,14 +401,14 @@ impl SetupState {
 
                     let mut ry = y + 60.0;
                     let rows = [
-                        ("Ярлык на рабочем столе", "Быстрый запуск SeShotRec с рабочего стола", self.options.create_desktop_shortcut, SetupHit::ToggleDesktop),
-                        ("Ярлык в меню «Пуск»", "Добавить SeShotRec в список программ Windows", self.options.create_start_menu_shortcut, SetupHit::ToggleStartMenu),
-                        ("Запускать вместе с Windows", "Программа автоматически запустится в трее при входе в систему", self.options.enable_autostart, SetupHit::ToggleAutostart),
+                        ("Ярлык на рабочем столе", "Быстрый запуск SeShotRec с рабочего стола", self.switch_anim[0], SetupHit::ToggleDesktop),
+                        ("Ярлык в меню «Пуск»", "Добавить SeShotRec в список программ Windows", self.switch_anim[1], SetupHit::ToggleStartMenu),
+                        ("Запускать вместе с Windows", "Программа автоматически запустится в трее при входе в систему", self.switch_anim[2], SetupHit::ToggleAutostart),
                     ];
-                    for (t, sub, chk, hit) in rows {
+                    for (t, sub, anim_p, hit) in rows {
                         draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w - 58.0, 20.0), t, &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
                         draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry + 20.0, inner_w - 58.0, 18.0), sub, &self.ctx.font_12, theme::TEXT_MUTED, false, false);
-                        draw_toggle_switch(&rt, UiRect::new(inner_x + inner_w - 44.0, ry + 4.0, 44.0, 30.0), chk, self.hovered == Some(hit));
+                        draw_toggle_switch_animated(&rt, UiRect::new(inner_x + inner_w - 44.0, ry + 4.0, 44.0, 30.0), anim_p, self.hovered == Some(hit));
                         self.hits.push((hit, UiRect::new(inner_x, ry, inner_w, 38.0)));
                         ry += 52.0;
                     }
@@ -364,7 +431,7 @@ impl SetupState {
                         let sy = y + 104.0;
                         draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy, inner_w - 58.0, 20.0), "Установить FFmpeg автоматически (winget)", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
                         draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy + 20.0, inner_w - 58.0, 18.0), "Необходим для записи видео MP4 со звуком", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
-                        draw_toggle_switch(&rt, UiRect::new(inner_x + inner_w - 44.0, sy + 4.0, 44.0, 30.0), self.options.install_ffmpeg_if_missing, self.hovered == Some(SetupHit::ToggleFfmpeg));
+                        draw_toggle_switch_animated(&rt, UiRect::new(inner_x + inner_w - 44.0, sy + 4.0, 44.0, 30.0), self.switch_anim[3], self.hovered == Some(SetupHit::ToggleFfmpeg));
                         self.hits.push((SetupHit::ToggleFfmpeg, UiRect::new(inner_x, sy, inner_w, 38.0)));
                     }
 
@@ -378,7 +445,7 @@ impl SetupState {
                     let (pct, status) = self.progress_state.lock().map(|g| g.clone()).unwrap_or((0, String::new()));
                     draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, card.y + 24.0, card.w - 44.0, 24.0), "Установка SeShotRec…", &self.ctx.font_14_semi, theme::TEXT_PRIMARY, false, false);
                     draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, card.y + 52.0, card.w - 44.0, 20.0), &format!("{status} ({pct}%)"), &self.ctx.font_12, theme::TEXT_MUTED, false, false);
-                    draw_progress_bar(&rt, UiRect::new(card.x + 22.0, card.y + 88.0, card.w - 44.0, 8.0), pct as f32 / 100.0);
+                    draw_progress_bar(&rt, UiRect::new(card.x + 22.0, card.y + 88.0, card.w - 44.0, 8.0), self.display_pct / 100.0);
                 }
                 Phase::Done => {
                     let card = UiRect::new(card_x, header_h + 24.0, card_w, 166.0);
@@ -393,7 +460,7 @@ impl SetupState {
                     let sy = card.y + 102.0;
                     draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, sy, card.w - 102.0, 20.0), "Запустить SeShotRec сейчас", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
                     draw_text(&rt, &self.ctx, UiRect::new(card.x + 22.0, sy + 20.0, card.w - 102.0, 18.0), "Приложение откроется в системном трее рядом с часами", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
-                    draw_toggle_switch(&rt, UiRect::new(card.right() - 66.0, sy + 4.0, 44.0, 30.0), self.launch_after_install, self.hovered == Some(SetupHit::ToggleLaunchAfter));
+                    draw_toggle_switch_animated(&rt, UiRect::new(card.right() - 66.0, sy + 4.0, 44.0, 30.0), self.switch_anim[4], self.hovered == Some(SetupHit::ToggleLaunchAfter));
                     self.hits.push((SetupHit::ToggleLaunchAfter, UiRect::new(card.x + 22.0, sy, card.w - 44.0, 38.0)));
                 }
             }
@@ -431,7 +498,12 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 let _ = ValidateRect(hwnd, None);
                 return LRESULT(0);
             }
+            WM_TIMER if wparam.0 == TIMER_SETUP_ANIM => {
+                st.tick_anim(hwnd);
+                return LRESULT(0);
+            }
             WM_INSTALL_PROGRESS => {
+                st.ensure_anim(hwnd);
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
@@ -491,6 +563,7 @@ unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                let _ = KillTimer(hwnd, TIMER_SETUP_ANIM);
                 PostQuitMessage(0);
                 return LRESULT(0);
             }

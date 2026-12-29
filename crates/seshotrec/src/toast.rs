@@ -15,6 +15,7 @@ use ssr_ui::win32_window::{
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
@@ -31,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TOAST_CLASS: &str = "SeShotRec_ResultToastWindow";
 const TIMER_AUTO_CLOSE: usize = 1;
+const TIMER_TOAST_ANIM: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -64,6 +66,9 @@ struct ToastState {
     hovered: Option<ToastHit>,
     pressed: Option<ToastHit>,
     mouse_inside: bool,
+    target_pos: POINT,
+    anim_start: Instant,
+    anim_done: bool,
 }
 
 thread_local! {
@@ -158,13 +163,17 @@ pub fn show_toast(kind: ToastKind, title: &str, subtitle: &str, file_path: Optio
         hovered: None,
         pressed: None,
         mouse_inside: false,
+        target_pos: POINT { x: x_px, y: y_px },
+        anim_start: Instant::now(),
+        anim_done: false,
     });
 
     let ptr = Box::into_raw(state);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
-        render_toast(hwnd, &mut *ptr, Some(POINT { x: x_px, y: y_px }));
+        render_toast(hwnd, &mut *ptr);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(hwnd, TIMER_TOAST_ANIM, 15, None);
         SetTimer(hwnd, TIMER_AUTO_CLOSE, 5500, None);
     }
 
@@ -173,7 +182,22 @@ pub fn show_toast(kind: ToastKind, title: &str, subtitle: &str, file_path: Optio
     });
 }
 
-fn render_toast(hwnd: HWND, st: &mut ToastState, pos: Option<POINT>) {
+fn render_toast(hwnd: HWND, st: &mut ToastState) {
+    let raw_t = (st.anim_start.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - raw_t).powi(3);
+    if raw_t >= 1.0 && !st.anim_done {
+        st.anim_done = true;
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_TOAST_ANIM);
+        }
+    }
+    let slide_px = ((1.0 - eased) * dip_to_px(12.0, st.surface.dpi) as f32).round() as i32;
+    let pos = Some(POINT {
+        x: st.target_pos.x,
+        y: st.target_pos.y + slide_px,
+    });
+    let alpha = (eased * 255.0).round().clamp(1.0, 255.0) as u8;
+
     let panel = st.panel_rect;
     let close_rect = st.close_rect;
     let copy_rect = st.copy_rect;
@@ -189,7 +213,7 @@ fn render_toast(hwnd: HWND, st: &mut ToastState, pos: Option<POINT>) {
     let ctx = &st.ctx;
     let icons = &mut st.icons;
 
-    let _ = st.surface.draw_and_present(hwnd, pos, |dc_rt| {
+    let _ = st.surface.draw_and_present_alpha(hwnd, pos, alpha, |dc_rt| {
         let rt: ID2D1RenderTarget = dc_rt.clone().into();
         unsafe {
             rt.Clear(Some(&theme::TRANSPARENT));
@@ -347,7 +371,9 @@ unsafe extern "system" fn toast_wnd_proc(
         let st = &mut *ptr;
         match msg {
             WM_TIMER => {
-                if wparam.0 == TIMER_AUTO_CLOSE && !st.mouse_inside {
+                if wparam.0 == TIMER_TOAST_ANIM {
+                    render_toast(hwnd, st);
+                } else if wparam.0 == TIMER_AUTO_CLOSE && !st.mouse_inside {
                     let _ = DestroyWindow(hwnd);
                 }
                 return LRESULT(0);
@@ -369,7 +395,7 @@ unsafe extern "system" fn toast_wnd_proc(
                 let h = hit_test(st, x, y);
                 if h != st.hovered {
                     st.hovered = h;
-                    render_toast(hwnd, st, None);
+                    render_toast(hwnd, st);
                 }
                 return LRESULT(0);
             }
@@ -377,7 +403,7 @@ unsafe extern "system" fn toast_wnd_proc(
                 st.mouse_inside = false;
                 st.hovered = None;
                 st.pressed = None;
-                render_toast(hwnd, st, None);
+                render_toast(hwnd, st);
                 SetTimer(hwnd, TIMER_AUTO_CLOSE, 2800, None);
                 return LRESULT(0);
             }
@@ -385,7 +411,7 @@ unsafe extern "system" fn toast_wnd_proc(
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
                 st.pressed = hit_test(st, x, y);
-                render_toast(hwnd, st, None);
+                render_toast(hwnd, st);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -424,11 +450,12 @@ unsafe extern "system" fn toast_wnd_proc(
                     }
                 }
                 st.pressed = None;
-                render_toast(hwnd, st, None);
+                render_toast(hwnd, st);
                 return LRESULT(0);
             }
             WM_DESTROY => {
                 let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
+                let _ = KillTimer(hwnd, TIMER_TOAST_ANIM);
                 ACTIVE_TOAST.with(|c| {
                     if *c.borrow() == Some(hwnd) {
                         *c.borrow_mut() = None;
