@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+png.workspace = true
 windows-core.workspace = true
 windows.workspace = true
 ssr-core = { path = "../ssr-core" }
