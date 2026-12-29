@@ -317,6 +317,7 @@ dependencies = [
 name = "ssr-ui"
 version = "2.0.0"
 dependencies = [
+ "png",
  "ssr-core",
  "windows",
  "windows-core",
