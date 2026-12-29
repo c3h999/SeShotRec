@@ -4,7 +4,7 @@
         xmlns:controls="clr-namespace:SeShotRec.UI.Controls"
         Title="Удаление SeShotRec"
         Icon="pack://application:,,,/Assets/SeShotRec-logo.png"
-        Width="440"
+        Width="448"
         SizeToContent="Height"
         WindowStartupLocation="CenterScreen"
         ResizeMode="NoResize"
@@ -32,13 +32,13 @@
 
                 <Border Grid.Column="0"
                         Width="40" Height="40"
-                        CornerRadius="11"
+                        CornerRadius="10"
                         Background="{StaticResource RecordSubtleBgBrush}"
-                        BorderBrush="#44D94E5D"
+                        BorderBrush="{StaticResource RecordSubtleBorderBrush}"
                         BorderThickness="1"
                         Margin="0,0,14,0"
                         VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="trash-2" Size="18" Foreground="#FFEA7A86"/>
+                    <controls:IconoirIcon Kind="trash" Size="18" Foreground="{StaticResource RecordTextBrush}"/>
                 </Border>
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -57,14 +57,14 @@
             <TextBlock Text="Все ваши сохранённые скриншоты и записанные видео останутся в своих папках и не будут затронуты."
                        Foreground="{StaticResource TextSecondaryBrush}"
                        TextWrapping="Wrap"
-                       LineHeight="19"
+                       LineHeight="20"
                        Margin="0,0,0,16"/>
 
             <Border Background="{StaticResource CardBgBrush}"
                     BorderBrush="{StaticResource HairlineBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="10"
-                    Padding="14,11">
+                    CornerRadius="12"
+                    Padding="14,12">
                 <CheckBox x:Name="DeleteSettingsCheck"
                           Style="{StaticResource ModernSwitchStyle}"
                           IsChecked="True">
@@ -73,7 +73,7 @@
                                    Foreground="{StaticResource TextPrimaryBrush}"
                                    FontWeight="Medium"/>
                         <TextBlock Text="Очистит папку %AppData%\SeShotRec"
-                                   FontSize="11.5"
+                                   FontSize="12"
                                    Foreground="{StaticResource TextMutedBrush}"
                                    Margin="0,2,0,0"/>
                     </StackPanel>
@@ -94,10 +94,10 @@
                         Margin="0,0,10,0"
                         Click="Cancel_Click"/>
                 <Button Style="{StaticResource RecordActionButtonStyle}"
-                        Height="34" Padding="16,0" Margin="0"
+                        Height="34" Padding="14,0,16,0" Margin="0"
                         Click="Confirm_Click">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <controls:LucideIcon Kind="trash-2" Size="14" Foreground="White" Margin="0,0,7,0"/>
+                        <controls:IconoirIcon Kind="trash" Size="14" Foreground="White" Margin="0,0,7,0"/>
                         <TextBlock Text="Удалить" VerticalAlignment="Center" Padding="0,0,0,1"/>
                     </StackPanel>
                 </Button>

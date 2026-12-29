@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Microsoft.Win32;
@@ -62,8 +63,9 @@ public partial class SelectionOverlayWindow : Window
     private Rect _selectionAtDragStart;
 
     private AnnotationTool _currentTool = AnnotationTool.Select;
+    private string _currentColorHex = "#FFE05A68";
     private Color _currentColor = Color.FromRgb(0xE0, 0x5A, 0x68);
-    private double _currentThickness = 3.5;
+    private double _currentThickness = 4.0;
     private AnnotationItem? _activeAnnotation;
     private bool _fullscreenToggledToAll;
 
@@ -91,6 +93,7 @@ public partial class SelectionOverlayWindow : Window
         SysAudioToggle.IsChecked = _settings.RecordSystemAudio;
         MicAudioToggle.IsChecked = _settings.RecordMicrophone;
         UpdateAudioToggleVisuals();
+        SyncColorAndThicknessSelection();
 
         _history.Changed += () =>
         {
@@ -609,6 +612,25 @@ public partial class SelectionOverlayWindow : Window
 
         Canvas.SetLeft(DrawingToolbar, drawX);
         Canvas.SetTop(DrawingToolbar, drawY);
+
+        FadeInToolbar(ActionToolbar);
+        FadeInToolbar(DrawingToolbar);
+    }
+
+    private static void FadeInToolbar(UIElement element)
+    {
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            element.BeginAnimation(OpacityProperty, null);
+            element.Opacity = 1.0;
+            return;
+        }
+
+        var anim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(130))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        element.BeginAnimation(OpacityProperty, anim);
     }
 
     private void SelectTool(AnnotationTool tool)
@@ -655,8 +677,10 @@ public partial class SelectionOverlayWindow : Window
     {
         if (sender is Button btn && btn.Tag is string hex)
         {
+            _currentColorHex = hex;
             _currentColor = (Color)ColorConverter.ConvertFromString(hex);
             CurrentColorDot.Fill = new SolidColorBrush(_currentColor);
+            SyncColorAndThicknessSelection();
             ColorPalettePopup.Visibility = Visibility.Collapsed;
         }
     }
@@ -666,7 +690,34 @@ public partial class SelectionOverlayWindow : Window
         if (sender is Button btn && btn.Tag is string s && double.TryParse(s, out double val))
         {
             _currentThickness = val;
+            SyncColorAndThicknessSelection();
             ColorPalettePopup.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SyncColorAndThicknessSelection()
+    {
+        var activeBg = TryFindResource("ActivePillBgBrush") as Brush ?? Brushes.Transparent;
+        var activeBorder = TryFindResource("ActivePillBorderBrush") as Brush ?? Brushes.Transparent;
+
+        foreach (UIElement child in ColorSwatchesGrid.Children)
+        {
+            if (child is Button b)
+            {
+                bool active = string.Equals(b.Tag as string, _currentColorHex, StringComparison.OrdinalIgnoreCase);
+                b.Background = active ? activeBg : Brushes.Transparent;
+                b.BorderBrush = active ? activeBorder : Brushes.Transparent;
+            }
+        }
+
+        foreach (UIElement child in ThicknessGrid.Children)
+        {
+            if (child is Button b && b.Tag is string s && double.TryParse(s, out double val))
+            {
+                bool active = Math.Abs(val - _currentThickness) < 0.1;
+                b.Background = active ? activeBg : Brushes.Transparent;
+                b.BorderBrush = active ? activeBorder : Brushes.Transparent;
+            }
         }
     }
 
@@ -686,10 +737,10 @@ public partial class SelectionOverlayWindow : Window
         bool sysOn = SysAudioToggle.IsChecked == true;
         bool micOn = MicAudioToggle.IsChecked == true;
 
-        SysAudioIcon.Kind = sysOn ? "volume-2" : "volume-x";
+        SysAudioIcon.Kind = sysOn ? "sound-high" : "sound-off";
         SysAudioToggle.ToolTip = sysOn ? "Системный звук: ВКЛ" : "Системный звук: ВЫКЛ";
 
-        MicAudioIcon.Kind = micOn ? "mic" : "mic-off";
+        MicAudioIcon.Kind = micOn ? "microphone" : "microphone-mute";
         MicAudioToggle.ToolTip = micOn ? "Микрофон: ВКЛ" : "Микрофон: ВЫКЛ";
     }
 

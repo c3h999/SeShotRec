@@ -16,23 +16,23 @@
         TextOptions.TextRenderingMode="ClearType">
 
     <ContentControl Style="{StaticResource FloatingSurfaceStyle}"
-                    Padding="10,7"
-                    Margin="12"
+                    Padding="8,6"
+                    Margin="14"
                     Cursor="SizeAll"
                     MouseLeftButtonDown="DragBar_MouseLeftButtonDown">
 
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <!-- Drag Handle -->
-            <controls:LucideIcon Kind="grip-vertical"
-                                 Size="15"
-                                 Foreground="{StaticResource TextMutedBrush}"
-                                 VerticalAlignment="Center"
-                                 Margin="0,0,8,0"/>
+            <!-- Drag Grip (Iconoir) -->
+            <controls:IconoirIcon Kind="more-vert"
+                                  Size="15"
+                                  Foreground="{StaticResource TextMutedBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,0,6,0"/>
 
-            <!-- Glowing Recording Status Pill -->
+            <!-- Recording Status Pill -->
             <Border x:Name="StatusPill"
                     Background="{StaticResource RecordSubtleBgBrush}"
-                    BorderBrush="#44D94E5D"
+                    BorderBrush="{StaticResource RecordSubtleBorderBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="9,5"
@@ -63,25 +63,25 @@
                            VerticalAlignment="Center"
                            Margin="0,0,8,0"/>
 
-                <controls:LucideIcon x:Name="SysAudioBadge"
-                                     Kind="volume-2"
-                                     Size="14"
-                                     Foreground="{StaticResource SuccessTextBrush}"
-                                     VerticalAlignment="Center"
-                                     Margin="0,0,5,0"
-                                     Visibility="Collapsed"/>
-                <controls:LucideIcon x:Name="MicAudioBadge"
-                                     Kind="mic"
-                                     Size="14"
-                                     Foreground="{StaticResource SuccessTextBrush}"
-                                     VerticalAlignment="Center"
-                                     Visibility="Collapsed"/>
-                <controls:LucideIcon x:Name="MutedAudioBadge"
-                                     Kind="volume-x"
-                                     Size="14"
-                                     Foreground="{StaticResource TextMutedBrush}"
-                                     VerticalAlignment="Center"
-                                     Visibility="Collapsed"/>
+                <controls:IconoirIcon x:Name="SysAudioBadge"
+                                      Kind="sound-high"
+                                      Size="14"
+                                      Foreground="{StaticResource SuccessTextBrush}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,6,0"
+                                      Visibility="Collapsed"/>
+                <controls:IconoirIcon x:Name="MicAudioBadge"
+                                      Kind="microphone"
+                                      Size="14"
+                                      Foreground="{StaticResource SuccessTextBrush}"
+                                      VerticalAlignment="Center"
+                                      Visibility="Collapsed"/>
+                <controls:IconoirIcon x:Name="MutedAudioBadge"
+                                      Kind="sound-off"
+                                      Size="14"
+                                      Foreground="{StaticResource TextMutedBrush}"
+                                      VerticalAlignment="Center"
+                                      Visibility="Collapsed"/>
             </StackPanel>
 
             <Border Width="1" Height="22" Background="{StaticResource HairlineBorderBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -90,26 +90,26 @@
             <Button x:Name="PauseResumeBtn"
                     Style="{StaticResource DarkButtonStyle}"
                     Height="32"
-                    Padding="11,0"
+                    Padding="9,0,11,0"
                     Margin="0,0,6,0"
                     ToolTip="Пауза / Продолжить"
                     Click="PauseResumeBtn_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon x:Name="PauseResumeIcon" Kind="pause" Size="14" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <controls:IconoirIcon x:Name="PauseResumeIcon" Kind="pause" Size="14" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBlock x:Name="PauseResumeLabel" Text="Пауза" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
 
-            <!-- Stop Button -->
+            <!-- Stop Button (Primary CTA) -->
             <Button x:Name="StopBtn"
                     Style="{StaticResource RecordActionButtonStyle}"
                     Height="32"
-                    Padding="12,0"
+                    Padding="10,0,12,0"
                     Margin="0,0,4,0"
                     ToolTip="Остановить и сохранить MP4"
                     Click="StopBtn_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="square" Size="11" IsFilled="True" Foreground="White" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                    <controls:IconoirIcon Kind="square" Size="11" IsFilled="True" Foreground="White" VerticalAlignment="Center" Margin="0,0,7,0"/>
                     <TextBlock Text="Стоп" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
@@ -120,7 +120,7 @@
                     ToolTip="Отменить запись (удалить)"
                     Click="CancelBtn_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="trash-2" Size="14" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <controls:IconoirIcon Kind="trash" Size="14" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBlock Text="Отмена" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>

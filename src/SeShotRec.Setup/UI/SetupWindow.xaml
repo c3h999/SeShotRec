@@ -4,7 +4,7 @@
         xmlns:controls="clr-namespace:SeShotRec.UI.Controls"
         Title="Установка — SeShotRec"
         Icon="pack://application:,,,/Assets/SeShotRec-logo.png"
-        Width="560"
+        Width="568"
         SizeToContent="Height"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanMinimize"
@@ -22,9 +22,9 @@
             <Setter Property="Background" Value="{StaticResource CardBgBrush}"/>
             <Setter Property="BorderBrush" Value="{StaticResource HairlineBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="CornerRadius" Value="14"/>
             <Setter Property="Padding" Value="18,16"/>
-            <Setter Property="Margin" Value="0,0,0,14"/>
+            <Setter Property="Margin" Value="0,0,0,16"/>
         </Style>
 
         <Style x:Key="CardTitleStyle" TargetType="TextBlock">
@@ -42,7 +42,7 @@
         </Style>
 
         <Style x:Key="HintTextStyle" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
         </Style>
     </Window.Resources>
@@ -77,7 +77,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="SeShotRec"
                                    FontFamily="{StaticResource DisplayFontFamily}"
-                                   FontSize="17"
+                                   FontSize="18"
                                    FontWeight="Bold"
                                    Foreground="{StaticResource TextPrimaryBrush}"
                                    VerticalAlignment="Center"/>
@@ -86,9 +86,9 @@
                                 BorderThickness="1"
                                 CornerRadius="6"
                                 Padding="7,2"
-                                Margin="9,0,0,0"
+                                Margin="10,0,0,0"
                                 VerticalAlignment="Center">
-                            <TextBlock Text="v1.0.2"
+                            <TextBlock Text="v1.0.3"
                                        FontFamily="{StaticResource MonoFontFamily}"
                                        FontSize="11"
                                        FontWeight="SemiBold"
@@ -104,7 +104,7 @@
         </Border>
 
         <!-- Content Area -->
-        <Grid Grid.Row="1" Margin="22,18,22,6">
+        <Grid Grid.Row="1" Margin="22,18,22,4">
 
             <!-- STEP 1: Configuration -->
             <StackPanel x:Name="ConfigStepPanel">
@@ -112,8 +112,8 @@
                 <Border Style="{StaticResource CardStyle}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                            <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource ControlBgBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Margin="0,0,10,0" VerticalAlignment="Center">
-                                <controls:LucideIcon Kind="folder-open" Size="15" Foreground="{StaticResource TextPrimaryBrush}"/>
+                            <Border Width="30" Height="30" CornerRadius="8" Background="{StaticResource ControlBgBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <controls:IconoirIcon Kind="folder" Size="15" Foreground="{StaticResource TextPrimaryBrush}"/>
                             </Border>
                             <TextBlock Text="Папка установки" Style="{StaticResource CardTitleStyle}"/>
                         </StackPanel>
@@ -124,10 +124,10 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="InstallDirBox" Height="34" Style="{StaticResource ModernTextBoxStyle}" Margin="0,0,8,0"/>
-                            <Button Grid.Column="1" Width="108" Height="34" Style="{StaticResource DarkButtonStyle}" Padding="0" Click="BrowseDir_Click">
+                            <Button Grid.Column="1" Width="112" Height="34" Style="{StaticResource DarkButtonStyle}" Padding="0" Click="BrowseDir_Click">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <controls:LucideIcon Kind="folder-open" Size="14" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,7,0"/>
-                                    <TextBlock Text="Обзор..." VerticalAlignment="Center" Padding="0,0,0,1"/>
+                                    <controls:IconoirIcon Kind="folder" Size="14" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,7,0"/>
+                                    <TextBlock Text="Обзор…" VerticalAlignment="Center" Padding="0,0,0,1"/>
                                 </StackPanel>
                             </Button>
                         </Grid>
@@ -138,29 +138,25 @@
                 <Border Style="{StaticResource CardStyle}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                            <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource ControlBgBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Margin="0,0,10,0" VerticalAlignment="Center">
-                                <controls:LucideIcon Kind="sliders-horizontal" Size="15" Foreground="{StaticResource TextPrimaryBrush}"/>
+                            <Border Width="30" Height="30" CornerRadius="8" Background="{StaticResource ControlBgBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <controls:IconoirIcon Kind="settings" Size="15" Foreground="{StaticResource TextPrimaryBrush}"/>
                             </Border>
                             <TextBlock Text="Параметры" Style="{StaticResource CardTitleStyle}"/>
                         </StackPanel>
 
-                        <CheckBox x:Name="DesktopShortcutCheck" Style="{StaticResource ModernSwitchStyle}" IsChecked="True" Margin="0,0,0,12">
+                        <CheckBox x:Name="DesktopShortcutCheck" Style="{StaticResource ModernSwitchStyle}" IsChecked="True" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock Text="Ярлык на рабочем столе" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium"/>
                                 <TextBlock Text="Быстрый запуск SeShotRec с рабочего стола" Style="{StaticResource HintTextStyle}" Margin="0,2,0,0"/>
                             </StackPanel>
                         </CheckBox>
 
-                        <Border Height="1" Background="{StaticResource HairlineBorderBrush}" Margin="0,0,0,12"/>
-
-                        <CheckBox x:Name="StartMenuShortcutCheck" Style="{StaticResource ModernSwitchStyle}" IsChecked="True" Margin="0,0,0,12">
+                        <CheckBox x:Name="StartMenuShortcutCheck" Style="{StaticResource ModernSwitchStyle}" IsChecked="True" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock Text="Ярлык в меню «Пуск»" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium"/>
                                 <TextBlock Text="Добавить SeShotRec в список программ Windows" Style="{StaticResource HintTextStyle}" Margin="0,2,0,0"/>
                             </StackPanel>
                         </CheckBox>
-
-                        <Border Height="1" Background="{StaticResource HairlineBorderBrush}" Margin="0,0,0,12"/>
 
                         <CheckBox x:Name="AutostartCheck" Style="{StaticResource ModernSwitchStyle}" IsChecked="False">
                             <StackPanel>
@@ -172,21 +168,23 @@
                 </Border>
 
                 <!-- FFmpeg Card -->
-                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                            <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource RecordSubtleBgBrush}" Margin="0,0,10,0" VerticalAlignment="Center">
-                                <controls:LucideIcon Kind="video" Size="15" Foreground="#FFEA7A86"/>
+                            <Border Width="30" Height="30" CornerRadius="8" Background="{StaticResource RecordSubtleBgBrush}" BorderBrush="{StaticResource RecordSubtleBorderBrush}" BorderThickness="1" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <controls:IconoirIcon Kind="video-camera" Size="15" Foreground="{StaticResource RecordTextBrush}"/>
                             </Border>
                             <TextBlock Text="Компонент видеозаписи (FFmpeg)" Style="{StaticResource CardTitleStyle}"/>
                         </StackPanel>
 
                         <Border x:Name="FfmpegStatusPill"
                                 Background="{StaticResource SuccessSubtleBgBrush}"
+                                BorderBrush="{StaticResource SuccessSubtleBorderBrush}"
+                                BorderThickness="1"
                                 CornerRadius="8"
                                 Padding="10,7">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <controls:LucideIcon x:Name="FfmpegStatusIcon" Kind="check" Size="14" Foreground="{StaticResource SuccessTextBrush}" Margin="0,0,8,0"/>
+                                <controls:IconoirIcon x:Name="FfmpegStatusIcon" Kind="check" Size="14" Foreground="{StaticResource SuccessTextBrush}" Margin="0,0,8,0"/>
                                 <TextBlock x:Name="FfmpegStatusText" FontSize="12" Foreground="{StaticResource SuccessTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </Border>
@@ -210,9 +208,9 @@
                     Style="{StaticResource CardStyle}"
                     Visibility="Collapsed"
                     Padding="22,26"
-                    Margin="0,0,0,14">
+                    Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="Установка SeShotRec..."
+                    <TextBlock Text="Установка SeShotRec…"
                                FontFamily="{StaticResource DisplayFontFamily}"
                                FontSize="15.5"
                                FontWeight="SemiBold"
@@ -220,7 +218,7 @@
                                Margin="0,0,0,6"/>
 
                     <TextBlock x:Name="ProgressStatusText"
-                               Text="Подготовка..."
+                               Text="Подготовка…"
                                Style="{StaticResource HintTextStyle}"
                                FontSize="12.5"
                                Margin="0,0,0,16"/>
@@ -241,7 +239,7 @@
                     Style="{StaticResource CardStyle}"
                     Visibility="Collapsed"
                     Padding="22,22"
-                    Margin="0,0,0,14">
+                    Margin="0,0,0,16">
                 <StackPanel>
                     <Grid Margin="0,0,0,16">
                         <Grid.ColumnDefinitions>
@@ -251,13 +249,13 @@
 
                         <Border Grid.Column="0"
                                 Width="42" Height="42"
-                                CornerRadius="12"
+                                CornerRadius="10"
                                 Background="{StaticResource SuccessSubtleBgBrush}"
-                                BorderBrush="#484BA886"
+                                BorderBrush="{StaticResource SuccessSubtleBorderBrush}"
                                 BorderThickness="1"
                                 Margin="0,0,14,0"
                                 VerticalAlignment="Center">
-                            <controls:LucideIcon Kind="check" Size="20" Foreground="{StaticResource SuccessTextBrush}"/>
+                            <controls:IconoirIcon Kind="check" Size="20" Foreground="{StaticResource SuccessTextBrush}"/>
                         </Border>
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -303,21 +301,21 @@
 
                 <Button x:Name="InstallBtn"
                         Style="{StaticResource PrimaryAccentButtonStyle}"
-                        Height="34" Padding="20,0"
+                        Height="34" Padding="18,0,20,0"
                         Click="Install_Click">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <controls:LucideIcon Kind="save" Size="14" Foreground="#FF141518" Margin="0,0,7,0"/>
+                        <controls:IconoirIcon Kind="download" Size="14" Foreground="{StaticResource PrimaryCtaFgBrush}" Margin="0,0,7,0"/>
                         <TextBlock Text="Установить" VerticalAlignment="Center" Padding="0,0,0,1"/>
                     </StackPanel>
                 </Button>
 
                 <Button x:Name="FinishBtn"
                         Style="{StaticResource PrimaryAccentButtonStyle}"
-                        Height="34" Padding="22,0"
+                        Height="34" Padding="20,0,22,0"
                         Visibility="Collapsed"
                         Click="Finish_Click">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <controls:LucideIcon Kind="check" Size="15" Foreground="#FF141518" Margin="0,0,7,0"/>
+                        <controls:IconoirIcon Kind="check" Size="15" Foreground="{StaticResource PrimaryCtaFgBrush}" Margin="0,0,7,0"/>
                         <TextBlock Text="Готово" VerticalAlignment="Center" Padding="0,0,0,1"/>
                     </StackPanel>
                 </Button>

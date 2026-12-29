@@ -18,51 +18,51 @@
 
     <ContentControl Style="{StaticResource FloatingSurfaceStyle}"
                     Padding="6"
-                    Margin="12"
-                    MinWidth="248">
+                    Margin="14"
+                    MinWidth="256">
         <StackPanel Orientation="Vertical">
-            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="10,0,12,0" Click="Capture_Click">
+            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="8,0,12,0" Click="Capture_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="camera" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <controls:IconoirIcon Kind="screenshot" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBlock Text="Скриншот / Выделить область" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
 
-            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="10,0,12,0" Click="RecordFullscreen_Click">
+            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="8,0,12,0" Click="RecordFullscreen_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="video" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <controls:IconoirIcon Kind="video-camera" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBlock Text="Записать весь экран" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
 
             <Border Height="1" Background="{StaticResource HairlineBorderBrush}" Margin="6,5"/>
 
-            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="10,0,12,0" Click="OpenScreenshots_Click">
+            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="8,0,12,0" Click="OpenScreenshots_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="folder-open" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <controls:IconoirIcon Kind="media-image-folder" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBlock Text="Папка скриншотов" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
 
-            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="10,0,12,0" Click="OpenVideos_Click">
+            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="8,0,12,0" Click="OpenVideos_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="film" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <controls:IconoirIcon Kind="media-video-folder" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBlock Text="Папка видео" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
 
-            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="10,0,12,0" Click="Settings_Click">
+            <Button Style="{StaticResource MenuRowButtonStyle}" Height="34" Padding="8,0,12,0" Click="Settings_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="sliders-horizontal" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <TextBlock Text="Настройки..." VerticalAlignment="Center" Padding="0,0,0,1"/>
+                    <controls:IconoirIcon Kind="settings" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="Настройки…" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>
 
             <Border Height="1" Background="{StaticResource HairlineBorderBrush}" Margin="6,5"/>
 
-            <Button Style="{StaticResource ToolbarDangerButtonStyle}" Height="34" Padding="10,0,12,0" HorizontalContentAlignment="Left" Margin="0,1" Click="Exit_Click">
+            <Button Style="{StaticResource ToolbarDangerButtonStyle}" Height="34" Padding="8,0,12,0" HorizontalContentAlignment="Left" Margin="0,1" Click="Exit_Click">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <controls:LucideIcon Kind="x" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <controls:IconoirIcon Kind="log-out" Size="15" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBlock Text="Выход" VerticalAlignment="Center" Padding="0,0,0,1"/>
                 </StackPanel>
             </Button>

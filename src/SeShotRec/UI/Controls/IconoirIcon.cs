@@ -7,10 +7,11 @@ using System.Windows.Media;
 namespace SeShotRec.UI.Controls;
 
 /// <summary>
-/// Renders official Lucide 24x24 vector stroke icons crisply at any DPI,
-/// automatically inheriting Foreground from parent controls (Button, ToggleButton, etc.).
+/// Renders official Iconoir 24x24 vector stroke icons crisply at any DPI,
+/// automatically inheriting Foreground from parent controls and applying
+/// subtle optical alignment where geometry requires it.
 /// </summary>
-public sealed class LucideIcon : FrameworkElement
+public sealed class IconoirIcon : FrameworkElement
 {
     private static readonly ConcurrentDictionary<string, Geometry> ParsedGeometryCache = new();
 
@@ -18,33 +19,47 @@ public sealed class LucideIcon : FrameworkElement
         DependencyProperty.Register(
             nameof(Kind),
             typeof(string),
-            typeof(LucideIcon),
+            typeof(IconoirIcon),
             new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty SizeProperty =
         DependencyProperty.Register(
             nameof(Size),
             typeof(double),
-            typeof(LucideIcon),
+            typeof(IconoirIcon),
             new FrameworkPropertyMetadata(16.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty StrokeThicknessProperty =
         DependencyProperty.Register(
             nameof(StrokeThickness),
             typeof(double),
-            typeof(LucideIcon),
-            new FrameworkPropertyMetadata(1.9, FrameworkPropertyMetadataOptions.AffectsRender));
+            typeof(IconoirIcon),
+            new FrameworkPropertyMetadata(1.65, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty IsFilledProperty =
         DependencyProperty.Register(
             nameof(IsFilled),
             typeof(bool),
-            typeof(LucideIcon),
+            typeof(IconoirIcon),
             new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty OpticalOffsetXProperty =
+        DependencyProperty.Register(
+            nameof(OpticalOffsetX),
+            typeof(double),
+            typeof(IconoirIcon),
+            new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty OpticalOffsetYProperty =
+        DependencyProperty.Register(
+            nameof(OpticalOffsetY),
+            typeof(double),
+            typeof(IconoirIcon),
+            new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty ForegroundProperty =
         TextElement.ForegroundProperty.AddOwner(
-            typeof(LucideIcon),
+            typeof(IconoirIcon),
             new FrameworkPropertyMetadata(Brushes.White, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.Inherits));
 
     public string Kind
@@ -71,6 +86,18 @@ public sealed class LucideIcon : FrameworkElement
         set => SetValue(IsFilledProperty, value);
     }
 
+    public double OpticalOffsetX
+    {
+        get => (double)GetValue(OpticalOffsetXProperty);
+        set => SetValue(OpticalOffsetXProperty, value);
+    }
+
+    public double OpticalOffsetY
+    {
+        get => (double)GetValue(OpticalOffsetYProperty);
+        set => SetValue(OpticalOffsetYProperty, value);
+    }
+
     public Brush Foreground
     {
         get => (Brush)GetValue(ForegroundProperty);
@@ -81,7 +108,7 @@ public sealed class LucideIcon : FrameworkElement
     private Brush? _cachedPenBrush;
     private double _cachedPenThickness;
 
-    public LucideIcon()
+    public IconoirIcon()
     {
         IsHitTestVisible = false;
         SnapsToDevicePixels = false;
@@ -95,41 +122,46 @@ public sealed class LucideIcon : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (string.IsNullOrWhiteSpace(Kind)) return;
-        if (!LucideIconData.Icons.TryGetValue(Kind, out LucidePrimitive[]? primitives)) return;
+        if (!IconoirIconData.Icons.TryGetValue(Kind, out IconoirPrimitive[]? primitives)) return;
 
         Brush fg = Foreground ?? Brushes.White;
-        Brush? fill = IsFilled ? fg : null;
         Pen pen = GetOrCreatePen(fg, StrokeThickness);
 
-        double offsetX = Math.Max(0, (ActualWidth - Size) * 0.5);
-        double offsetY = Math.Max(0, (ActualHeight - Size) * 0.5);
+        // Optical centering: nudge asymmetric play triangle slightly toward its point.
+        double autoOffsetX = OpticalOffsetX == 0 && Kind.Equals("play", StringComparison.OrdinalIgnoreCase)
+            ? 0.5
+            : OpticalOffsetX;
+
+        double offsetX = Math.Max(0, (ActualWidth - Size) * 0.5) + autoOffsetX;
+        double offsetY = Math.Max(0, (ActualHeight - Size) * 0.5) + OpticalOffsetY;
         double scale = Size / 24.0;
 
         dc.PushTransform(new TranslateTransform(offsetX, offsetY));
         dc.PushTransform(new ScaleTransform(scale, scale));
         try
         {
-            foreach (LucidePrimitive prim in primitives)
+            foreach (IconoirPrimitive prim in primitives)
             {
+                Brush? fill = (IsFilled || prim.FillCurrentColor) ? fg : null;
                 switch (prim)
                 {
-                    case LucidePath p:
+                    case IconoirPath p:
                         dc.DrawGeometry(fill, pen, GetParsedGeometry(p.Data));
                         break;
 
-                    case LucideLine l:
+                    case IconoirLine l:
                         dc.DrawLine(pen, new Point(l.X1, l.Y1), new Point(l.X2, l.Y2));
                         break;
 
-                    case LucideRect r:
+                    case IconoirRect r:
                         dc.DrawRoundedRectangle(fill, pen, new Rect(r.X, r.Y, r.W, r.H), r.Rx, r.Ry);
                         break;
 
-                    case LucideCircle c:
+                    case IconoirCircle c:
                         dc.DrawEllipse(fill, pen, new Point(c.Cx, c.Cy), c.R, c.R);
                         break;
 
-                    case LucidePoly poly:
+                    case IconoirPoly poly:
                         dc.DrawGeometry(fill, pen, ParsePoly(poly.Points, poly.Closed));
                         break;
                 }

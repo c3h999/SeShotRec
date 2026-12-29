@@ -175,14 +175,14 @@ public sealed class CoreLogicTests
     }
 
     [Fact]
-    public void LucideIcons_AllRegisteredIconsParseCleanlyInWpf()
+    public void IconoirIcons_AllRegisteredIconsParseCleanlyInWpf()
     {
-        var type = typeof(SeShotRec.UI.Controls.LucideIcon).Assembly.GetType("SeShotRec.UI.Controls.LucideIconData");
+        var type = typeof(SeShotRec.UI.Controls.IconoirIcon).Assembly.GetType("SeShotRec.UI.Controls.IconoirIconData");
         Assert.NotNull(type);
         var field = type!.GetField("Icons");
         Assert.NotNull(field);
         var dict = (System.Collections.IDictionary)field!.GetValue(null)!;
-        Assert.True(dict.Count >= 25);
+        Assert.True(dict.Count >= 35);
 
         foreach (System.Collections.DictionaryEntry entry in dict)
         {

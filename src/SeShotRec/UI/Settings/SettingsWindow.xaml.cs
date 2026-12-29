@@ -13,11 +13,6 @@ namespace SeShotRec.UI.Settings;
 
 public partial class SettingsWindow : Window
 {
-    private static readonly SolidColorBrush OkFg = Freeze(Color.FromRgb(0x7D, 0xD3, 0xB0));
-    private static readonly SolidColorBrush OkBg = Freeze(Color.FromArgb(0x24, 0x4B, 0xA8, 0x86));
-    private static readonly SolidColorBrush ErrFg = Freeze(Color.FromRgb(0xEA, 0x7A, 0x86));
-    private static readonly SolidColorBrush ErrBg = Freeze(Color.FromArgb(0x24, 0xD9, 0x4E, 0x5D));
-
     private readonly AppSettings _workingCopy;
     private readonly FfmpegProcessManager _ffmpegManager;
 
@@ -45,8 +40,8 @@ public partial class SettingsWindow : Window
             int useDark = 1;
             Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, Marshal.SizeOf<int>());
 
-            // Colorref BGR for #1C1E22 -> 0x00221E1C
-            int captionColor = 0x00221E1C;
+            // Colorref BGR for #191B1F -> 0x001F1B19
+            int captionColor = 0x001F1B19;
             Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_CAPTION_COLOR, ref captionColor, Marshal.SizeOf<int>());
         }
         catch { }
@@ -100,20 +95,24 @@ public partial class SettingsWindow : Window
         if (!string.IsNullOrEmpty(resolved))
         {
             FfmpegStatusIcon.Kind = "check";
-            FfmpegStatusIcon.Foreground = OkFg;
+            FfmpegStatusIcon.Foreground = BrushToken("SuccessTextBrush");
             FfmpegStatusText.Text = $"FFmpeg готов: {resolved}";
-            FfmpegStatusText.Foreground = OkFg;
-            FfmpegStatusPill.Background = OkBg;
+            FfmpegStatusText.Foreground = BrushToken("SuccessTextBrush");
+            FfmpegStatusPill.Background = BrushToken("SuccessSubtleBgBrush");
+            FfmpegStatusPill.BorderBrush = BrushToken("SuccessSubtleBorderBrush");
         }
         else
         {
-            FfmpegStatusIcon.Kind = "alert-circle";
-            FfmpegStatusIcon.Foreground = ErrFg;
+            FfmpegStatusIcon.Kind = "warning-circle";
+            FfmpegStatusIcon.Foreground = BrushToken("RecordTextBrush");
             FfmpegStatusText.Text = "FFmpeg не найден (установите: winget install Gyan.FFmpeg.Essentials)";
-            FfmpegStatusText.Foreground = ErrFg;
-            FfmpegStatusPill.Background = ErrBg;
+            FfmpegStatusText.Foreground = BrushToken("RecordTextBrush");
+            FfmpegStatusPill.Background = BrushToken("RecordSubtleBgBrush");
+            FfmpegStatusPill.BorderBrush = BrushToken("RecordSubtleBorderBrush");
         }
     }
+
+    private Brush BrushToken(string key) => (Brush)FindResource(key);
 
     private static void SelectComboByTag(ComboBox combo, string tag)
     {
@@ -235,12 +234,5 @@ public partial class SettingsWindow : Window
     {
         DialogResult = false;
         Close();
-    }
-
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
     }
 }

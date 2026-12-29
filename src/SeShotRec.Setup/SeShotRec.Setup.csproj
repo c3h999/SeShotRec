@@ -15,20 +15,20 @@
     <Product>SeShotRec Setup</Product>
     <Title>SeShotRec — Установщик</Title>
     <Description>Graphical installer for SeShotRec screenshot and screen recording utility.</Description>
-    <Version>1.0.2</Version>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
-    <FileVersion>1.0.2.0</FileVersion>
+    <Version>1.0.3</Version>
+    <AssemblyVersion>1.0.3.0</AssemblyVersion>
+    <FileVersion>1.0.3.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <Using Include="System.IO" />
   </ItemGroup>
 
-  <!-- Reuse shared Graphite design system and Lucide icon renderer without duplication -->
+  <!-- Reuse shared Graphite design system and Iconoir icon renderer without duplication -->
   <ItemGroup>
     <Page Include="..\SeShotRec\UI\Styles\AppStyles.xaml" Link="UI\Styles\AppStyles.xaml" />
-    <Compile Include="..\SeShotRec\UI\Controls\LucideIcon.cs" Link="UI\Controls\LucideIcon.cs" />
-    <Compile Include="..\SeShotRec\UI\Controls\LucideIconData.cs" Link="UI\Controls\LucideIconData.cs" />
+    <Compile Include="..\SeShotRec\UI\Controls\IconoirIcon.cs" Link="UI\Controls\IconoirIcon.cs" />
+    <Compile Include="..\SeShotRec\UI\Controls\IconoirIconData.cs" Link="UI\Controls\IconoirIconData.cs" />
     <Resource Include="..\SeShotRec\Assets\SeShotRec-logo.png" Link="Assets\SeShotRec-logo.png" />
   </ItemGroup>
 

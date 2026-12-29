@@ -2,50 +2,79 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- ============================================================
-         SeShotRec — Calm Matte Graphite & Silver-Ash Design System
+         SeShotRec — Studio Graphite Design System (v2)
+         Concentric radii, verified WCAG AA contrast pairs,
+         optical icon alignment, crisp ClearType & tactile motion.
          ============================================================ -->
 
-    <!-- Matte Neutral Grey Surfaces -->
-    <Color x:Key="CanvasBgColor">#FF141518</Color>
-    <Color x:Key="CardBgColor">#FF1C1E22</Color>
-    <Color x:Key="CardElevatedColor">#FF22252A</Color>
-    <Color x:Key="PanelBgColor">#F21D1F24</Color>
-    <Color x:Key="ControlBgColor">#FF262930</Color>
-    <Color x:Key="HoverBgColor">#FF30343D</Color>
-    <Color x:Key="PressedBgColor">#FF3A3F4A</Color>
+    <!-- TIER 1: Constant-Hue Cool Graphite Primitives (OKLCH ~258°) -->
+    <Color x:Key="Graphite950">#FF121316</Color>
+    <Color x:Key="Graphite900">#FF191B1F</Color>
+    <Color x:Key="Graphite850">#FF1E2026</Color>
+    <Color x:Key="Graphite850Translucent">#F21E2026</Color>
+    <Color x:Key="Graphite800">#FF252830</Color>
+    <Color x:Key="Graphite750">#FF2E323C</Color>
+    <Color x:Key="Graphite700">#FF373C48</Color>
+    <Color x:Key="Graphite600">#FF2A2E37</Color>
+    <Color x:Key="Graphite550">#FF3D424F</Color>
+    <Color x:Key="Graphite500">#FF5F6678</Color>
+    <Color x:Key="Graphite450">#FF798296</Color>
+    <Color x:Key="Graphite400">#FF949AA8</Color>
+    <Color x:Key="Graphite200">#FFC8CDD8</Color>
+    <Color x:Key="Graphite50">#FFF3F4F6</Color>
+    <Color x:Key="Silver100">#FFECEEF2</Color>
+    <Color x:Key="Silver50">#FFF6F7F9</Color>
+    <Color x:Key="Silver200">#FFD4D8E0</Color>
 
-    <!-- Borders & Dividers -->
-    <Color x:Key="HairlineBorderColor">#FF2E3139</Color>
-    <Color x:Key="PanelBorderColor">#FF3B3F4A</Color>
+    <!-- TIER 2: Semantic Surface & Border Tokens -->
+    <Color x:Key="CanvasBgColor">#FF121316</Color>
+    <Color x:Key="CardBgColor">#FF191B1F</Color>
+    <Color x:Key="CardElevatedColor">#FF202329</Color>
+    <Color x:Key="PanelBgColor">#F21E2026</Color>
+    <Color x:Key="ControlBgColor">#FF252830</Color>
+    <Color x:Key="HoverBgColor">#FF2E323C</Color>
+    <Color x:Key="PressedBgColor">#FF373C48</Color>
+
+    <Color x:Key="HairlineBorderColor">#FF2A2E37</Color>
+    <Color x:Key="PanelBorderColor">#FF3D424F</Color>
+    <Color x:Key="InputBorderColor">#FF5F6678</Color>
+    <Color x:Key="FocusBorderColor">#FF8D96A8</Color>
     <Color x:Key="SubtleHighlightColor">#14FFFFFF</Color>
 
-    <!-- Calm Graphite & Silver Accents -->
-    <Color x:Key="AccentPrimaryColor">#FF8E96A4</Color>
-    <Color x:Key="AccentPrimaryHoverColor">#FFA4ACB9</Color>
-    <Color x:Key="AccentPrimaryPressedColor">#FF777F8D</Color>
-    <Color x:Key="AccentSubtleBgColor">#FF2E323B</Color>
-    <Color x:Key="ActivePillBgColor">#FF383D48</Color>
-    <Color x:Key="ActivePillBorderColor">#FF596070</Color>
+    <!-- Active Pill / Accent Tokens -->
+    <Color x:Key="AccentPrimaryColor">#FF8D96A8</Color>
+    <Color x:Key="AccentPrimaryHoverColor">#FFA5AEBF</Color>
+    <Color x:Key="AccentPrimaryPressedColor">#FF757E90</Color>
+    <Color x:Key="AccentSubtleBgColor">#FF2B2F39</Color>
+    <Color x:Key="ActivePillBgColor">#FF353A46</Color>
+    <Color x:Key="ActivePillBorderColor">#FF5F6678</Color>
 
-    <!-- Soft Muted Semantic Tones -->
-    <Color x:Key="SuccessEmeraldColor">#FF4BA886</Color>
-    <Color x:Key="SuccessSubtleBgColor">#264BA886</Color>
-    <Color x:Key="SuccessTextColor">#FF7DD3B0</Color>
+    <!-- Semantic Status: Success / Active Audio (Sage-Emerald, CR 7.37:1) -->
+    <Color x:Key="SuccessEmeraldColor">#FF47A885</Color>
+    <Color x:Key="SuccessSubtleBgColor">#2447A885</Color>
+    <Color x:Key="SuccessSubtleBorderColor">#5247A885</Color>
+    <Color x:Key="SuccessTextColor">#FF7BD4B3</Color>
 
-    <Color x:Key="RecordRoseColor">#FFD94E5D</Color>
-    <Color x:Key="RecordRoseHoverColor">#FFC73E4D</Color>
-    <Color x:Key="RecordRosePressedColor">#FFB03240</Color>
-    <Color x:Key="RecordSubtleBgColor">#26D94E5D</Color>
+    <!-- Semantic Status: Record / Destructive (Coral-Rose, CR 5.02:1 w/ White) -->
+    <Color x:Key="RecordRoseColor">#FFC93A49</Color>
+    <Color x:Key="RecordRoseHoverColor">#FFB83240</Color>
+    <Color x:Key="RecordRosePressedColor">#FFA22936</Color>
+    <Color x:Key="RecordSubtleBgColor">#24D94857</Color>
+    <Color x:Key="RecordSubtleBorderColor">#55D94857</Color>
+    <Color x:Key="RecordTextColor">#FFF28B95</Color>
 
-    <Color x:Key="PauseAmberColor">#FFD99B38</Color>
-    <Color x:Key="PauseSubtleBgColor">#26D99B38</Color>
+    <!-- Semantic Status: Pause / Warning (Warm Amber, CR 7.77:1) -->
+    <Color x:Key="PauseAmberColor">#FFDBA03B</Color>
+    <Color x:Key="PauseSubtleBgColor">#24DBA03B</Color>
+    <Color x:Key="PauseSubtleBorderColor">#54DBA03B</Color>
+    <Color x:Key="PauseTextColor">#FFECC06E</Color>
 
-    <!-- Balanced Typography Colors (Easy on the Eyes) -->
-    <Color x:Key="TextPrimaryColor">#FFF1F2F4</Color>
-    <Color x:Key="TextSecondaryColor">#FFC2C6CE</Color>
-    <Color x:Key="TextMutedColor">#FF8B909B</Color>
+    <!-- Typography Tokens (CR 14.79:1 / 10.22:1 / 5.77:1 on Panel) -->
+    <Color x:Key="TextPrimaryColor">#FFF3F4F6</Color>
+    <Color x:Key="TextSecondaryColor">#FFC8CDD8</Color>
+    <Color x:Key="TextMutedColor">#FF949AA8</Color>
 
-    <!-- Brushes -->
+    <!-- Semantic Brushes -->
     <SolidColorBrush x:Key="CanvasBgBrush" Color="{StaticResource CanvasBgColor}"/>
     <SolidColorBrush x:Key="CardBgBrush" Color="{StaticResource CardBgColor}"/>
     <SolidColorBrush x:Key="CardElevatedBrush" Color="{StaticResource CardElevatedColor}"/>
@@ -53,8 +82,11 @@
     <SolidColorBrush x:Key="ControlBgBrush" Color="{StaticResource ControlBgColor}"/>
     <SolidColorBrush x:Key="HoverBgBrush" Color="{StaticResource HoverBgColor}"/>
     <SolidColorBrush x:Key="PressedBgBrush" Color="{StaticResource PressedBgColor}"/>
+
     <SolidColorBrush x:Key="HairlineBorderBrush" Color="{StaticResource HairlineBorderColor}"/>
     <SolidColorBrush x:Key="PanelBorderBrush" Color="{StaticResource PanelBorderColor}"/>
+    <SolidColorBrush x:Key="InputBorderBrush" Color="{StaticResource InputBorderColor}"/>
+    <SolidColorBrush x:Key="FocusBorderBrush" Color="{StaticResource FocusBorderColor}"/>
     <SolidColorBrush x:Key="SubtleHighlightBrush" Color="{StaticResource SubtleHighlightColor}"/>
 
     <SolidColorBrush x:Key="AccentPrimaryBrush" Color="{StaticResource AccentPrimaryColor}"/>
@@ -66,54 +98,52 @@
 
     <SolidColorBrush x:Key="SuccessEmeraldBrush" Color="{StaticResource SuccessEmeraldColor}"/>
     <SolidColorBrush x:Key="SuccessSubtleBgBrush" Color="{StaticResource SuccessSubtleBgColor}"/>
+    <SolidColorBrush x:Key="SuccessSubtleBorderBrush" Color="{StaticResource SuccessSubtleBorderColor}"/>
     <SolidColorBrush x:Key="SuccessTextBrush" Color="{StaticResource SuccessTextColor}"/>
 
     <SolidColorBrush x:Key="RecordRoseBrush" Color="{StaticResource RecordRoseColor}"/>
     <SolidColorBrush x:Key="RecordRoseHoverBrush" Color="{StaticResource RecordRoseHoverColor}"/>
     <SolidColorBrush x:Key="RecordRosePressedBrush" Color="{StaticResource RecordRosePressedColor}"/>
     <SolidColorBrush x:Key="RecordSubtleBgBrush" Color="{StaticResource RecordSubtleBgColor}"/>
+    <SolidColorBrush x:Key="RecordSubtleBorderBrush" Color="{StaticResource RecordSubtleBorderColor}"/>
+    <SolidColorBrush x:Key="RecordTextBrush" Color="{StaticResource RecordTextColor}"/>
 
     <SolidColorBrush x:Key="PauseAmberBrush" Color="{StaticResource PauseAmberColor}"/>
     <SolidColorBrush x:Key="PauseSubtleBgBrush" Color="{StaticResource PauseSubtleBgColor}"/>
+    <SolidColorBrush x:Key="PauseSubtleBorderBrush" Color="{StaticResource PauseSubtleBorderColor}"/>
+    <SolidColorBrush x:Key="PauseTextBrush" Color="{StaticResource PauseTextColor}"/>
 
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}"/>
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}"/>
     <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}"/>
+    <SolidColorBrush x:Key="PrimaryCtaFgBrush" Color="{StaticResource CanvasBgColor}"/>
 
-    <!-- Subtle Satin Gradients -->
-    <LinearGradientBrush x:Key="AccentGradientBrush" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#FF3F444F" Offset="0"/>
-        <GradientStop Color="#FF2E323B" Offset="1"/>
-    </LinearGradientBrush>
-
+    <!-- Satin Gradients -->
     <LinearGradientBrush x:Key="LightPrimaryGradientBrush" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#FFECEEF2" Offset="0"/>
-        <GradientStop Color="#FFD8DCE4" Offset="1"/>
+        <GradientStop Color="#FFF2F4F7" Offset="0"/>
+        <GradientStop Color="#FFDFE3EA" Offset="1"/>
     </LinearGradientBrush>
 
     <LinearGradientBrush x:Key="RecordGradientBrush" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#FFE05A68" Offset="0"/>
-        <GradientStop Color="#FFC84352" Offset="1"/>
+        <GradientStop Color="#FFD44352" Offset="0"/>
+        <GradientStop Color="#FFBE3342" Offset="1"/>
     </LinearGradientBrush>
 
-    <!-- Crisp Native ClearType Font Families -->
+    <LinearGradientBrush x:Key="PanelRimBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#28FFFFFF" Offset="0"/>
+        <GradientStop Color="#0CFFFFFF" Offset="0.18"/>
+        <GradientStop Color="#00FFFFFF" Offset="1"/>
+    </LinearGradientBrush>
+
+    <!-- Native ClearType Font Families -->
     <FontFamily x:Key="UiFontFamily">Segoe UI</FontFamily>
     <FontFamily x:Key="DisplayFontFamily">Segoe UI</FontFamily>
-    <FontFamily x:Key="MonoFontFamily">Consolas, Cascadia Mono</FontFamily>
+    <FontFamily x:Key="MonoFontFamily">Cascadia Mono, Consolas</FontFamily>
 
-    <!-- Floating Frosted Graphite Panel (NO DropShadowEffect on text ancestor -> razor-sharp ClearType!) -->
-    <Style x:Key="FloatingPanelStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource PanelBgBrush}"/>
-        <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="12"/>
-        <Setter Property="SnapsToDevicePixels" Value="True"/>
-        <Setter Property="UseLayoutRounding" Value="True"/>
-        <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
-        <Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
-    </Style>
-
-    <!-- Floating Panel ContentControl with Sibling DropShadow (keeps child text 100% ClearType-sharp!) -->
+    <!-- ============================================================
+         Floating Surface (Concentric 14px Outer = 8px Inner + 6px Pad)
+         Sibling DropShadow keeps all child text 100% ClearType-sharp.
+         ============================================================ -->
     <Style x:Key="FloatingSurfaceStyle" TargetType="ContentControl">
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
@@ -124,20 +154,28 @@
             <Setter.Value>
                 <ControlTemplate TargetType="ContentControl">
                     <Grid>
-                        <Border Background="#FF141518"
-                                CornerRadius="12"
+                        <!-- Soft ambient elevation shadow (sibling so text stays ClearType) -->
+                        <Border Background="#FF0D0E11"
+                                CornerRadius="14"
                                 IsHitTestVisible="False">
                             <Border.Effect>
-                                <DropShadowEffect BlurRadius="20" ShadowDepth="5" Opacity="0.45" Color="#FF000000"/>
+                                <DropShadowEffect BlurRadius="26" ShadowDepth="8" Opacity="0.52" Color="#FF000000"/>
                             </Border.Effect>
                         </Border>
+                        <!-- Main matte frosted surface -->
                         <Border Background="{StaticResource PanelBgBrush}"
                                 BorderBrush="{StaticResource PanelBorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="12"
-                                Padding="{TemplateBinding Padding}"
+                                CornerRadius="14"
                                 SnapsToDevicePixels="True">
-                            <ContentPresenter/>
+                            <Grid>
+                                <!-- Subtle studio top-edge specular rim -->
+                                <Border CornerRadius="13"
+                                        BorderBrush="{StaticResource PanelRimBrush}"
+                                        BorderThickness="1"
+                                        IsHitTestVisible="False"/>
+                                <ContentPresenter Margin="{TemplateBinding Padding}"/>
+                            </Grid>
                         </Border>
                     </Grid>
                 </ControlTemplate>
@@ -147,20 +185,63 @@
 
     <!-- Tooltip Style -->
     <Style TargetType="ToolTip">
-        <Setter Property="Background" Value="#FF24272D"/>
+        <Setter Property="Background" Value="#FF23262E"/>
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
         <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="9,5"/>
+        <Setter Property="Padding" Value="10,6"/>
         <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}"/>
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="HasDropShadow" Value="True"/>
     </Style>
 
-    <!-- Icon-Only Compact Toolbar Button (e.g. Color swatches / Close) -->
+    <!-- ============================================================
+         Slim Matte Graphite ScrollBar (for Settings & ComboBox)
+         ============================================================ -->
+    <Style TargetType="ScrollBar">
+        <Setter Property="Width" Value="8"/>
+        <Setter Property="MinWidth" Value="8"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Margin" Value="2,4"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Grid Background="Transparent">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border x:Name="ThumbBd"
+                                                    Background="#FF3A3F4B"
+                                                    CornerRadius="4"
+                                                    Margin="1,0"/>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ThumbBd" Property="Background" Value="#FF565D6E"/>
+                                                </Trigger>
+                                                <Trigger Property="IsDragging" Value="True">
+                                                    <Setter TargetName="ThumbBd" Property="Background" Value="#FF737B8E"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ============================================================
+         Icon-Only Compact Toolbar Button (Color Swatches / Close)
+         Press scale: 0.96 over 120ms ease-out (excluded when disabled).
+         ============================================================ -->
     <Style x:Key="ToolbarButtonStyle" TargetType="Button">
-        <Setter Property="Width" Value="32"/>
-        <Setter Property="Height" Value="32"/>
+        <Setter Property="Width" Value="30"/>
+        <Setter Property="Height" Value="30"/>
         <Setter Property="Margin" Value="2"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
@@ -177,7 +258,11 @@
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -187,9 +272,33 @@
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBgBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.32"/>
+                            <Setter Property="Opacity" Value="0.34"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -197,10 +306,10 @@
         </Setter>
     </Style>
 
-    <!-- Labeled Action Toolbar Button (Horizontal Icon + Text Pill) -->
+    <!-- Labeled Horizontal Action Toolbar Button (Optical 8,0,10,0 Padding) -->
     <Style x:Key="LabeledToolbarButtonStyle" TargetType="Button">
         <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="10,0"/>
+        <Setter Property="Padding" Value="8,0,10,0"/>
         <Setter Property="Margin" Value="2"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
@@ -221,7 +330,11 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -231,9 +344,33 @@
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBgBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.32"/>
+                            <Setter Property="Opacity" Value="0.34"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -241,18 +378,18 @@
         </Setter>
     </Style>
 
-    <!-- Labeled Vertical Menu Row Button (for Color / Undo / Redo) -->
+    <!-- Labeled Vertical Menu Row Button (Color / Undo / Redo / Tray) -->
     <Style x:Key="MenuRowButtonStyle" TargetType="Button" BasedOn="{StaticResource LabeledToolbarButtonStyle}">
         <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="9,0,10,0"/>
+        <Setter Property="Padding" Value="8,0,10,0"/>
         <Setter Property="Margin" Value="0,1"/>
         <Setter Property="HorizontalContentAlignment" Value="Left"/>
     </Style>
 
-    <!-- Labeled Vertical Menu Tool Toggle (Calm Graphite Satin Active Pill) -->
+    <!-- Labeled Vertical Menu Tool Toggle (Calm Graphite Active Pill) -->
     <Style x:Key="MenuRowToggleStyle" TargetType="ToggleButton">
         <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="9,0,10,0"/>
+        <Setter Property="Padding" Value="8,0,10,0"/>
         <Setter Property="Margin" Value="0,1"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
@@ -273,7 +410,11 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -287,16 +428,42 @@
                             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
 
-    <!-- Danger Ghost Button (Close / Discard — proper symmetrical padding & border!) -->
+    <!-- Danger Ghost Button (Close / Discard / Exit — Optical 8,0,10,0 Padding) -->
     <Style x:Key="ToolbarDangerButtonStyle" TargetType="Button">
         <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="10,0"/>
+        <Setter Property="Padding" Value="8,0,10,0"/>
         <Setter Property="Margin" Value="2"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
@@ -317,21 +484,49 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource RecordSubtleBgBrush}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#55D94E5D"/>
-                            <Setter Property="Foreground" Value="#FFF08C96"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource RecordSubtleBorderBrush}"/>
+                            <Setter Property="Foreground" Value="{StaticResource RecordTextBrush}"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#45D94E5D"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#88D94E5D"/>
+                            <Setter TargetName="Bd" Property="Background" Value="#42D94857"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#88D94857"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Opacity" Value="0.32"/>
+                            <Setter Property="Opacity" Value="0.34"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -339,10 +534,10 @@
         </Setter>
     </Style>
 
-    <!-- Labeled Audio Toggle Pill (Soft Sage-Emerald Active, Calm Muted Grey when Off) -->
+    <!-- Labeled Audio Toggle Pill (Sage-Emerald Active, Quiet Muted when Off) -->
     <Style x:Key="AudioToggleStyle" TargetType="ToggleButton">
         <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="9,0"/>
+        <Setter Property="Padding" Value="8,0,10,0"/>
         <Setter Property="Margin" Value="2"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
@@ -362,7 +557,11 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -372,8 +571,34 @@
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource SuccessSubtleBgBrush}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#484BA886"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource SuccessSubtleBorderBrush}"/>
                             <Setter Property="Foreground" Value="{StaticResource SuccessTextBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -381,14 +606,14 @@
         </Setter>
     </Style>
 
-    <!-- Soft Coral-Rose Record / Stop Pill Button -->
+    <!-- Primary Record / Stop Pill Button (WCAG AA 5.02:1 White on Coral-Rose) -->
     <Style x:Key="RecordActionButtonStyle" TargetType="Button">
         <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="12,0"/>
+        <Setter Property="Padding" Value="10,0,12,0"/>
         <Setter Property="Margin" Value="2"/>
         <Setter Property="Background" Value="{StaticResource RecordGradientBrush}"/>
         <Setter Property="Foreground" Value="White"/>
-        <Setter Property="BorderBrush" Value="#30FFFFFF"/>
+        <Setter Property="BorderBrush" Value="#2AFFFFFF"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Focusable" Value="False"/>
@@ -404,7 +629,11 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -413,6 +642,30 @@
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource RecordRosePressedBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.4"/>
@@ -443,16 +696,44 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBgBrush}"/>
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FF4B505E"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputBorderBrush}"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBgBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.4"/>
@@ -463,11 +744,11 @@
         </Setter>
     </Style>
 
-    <!-- Primary Satin Silver Button (Clean Monochrome Studio Accent) -->
+    <!-- Primary Satin Silver CTA Button (One Primary Action Per View) -->
     <Style x:Key="PrimaryAccentButtonStyle" TargetType="Button" BasedOn="{StaticResource DarkButtonStyle}">
         <Setter Property="Background" Value="{StaticResource LightPrimaryGradientBrush}"/>
         <Setter Property="BorderBrush" Value="#FFFFFFFF"/>
-        <Setter Property="Foreground" Value="#FF141518"/>
+        <Setter Property="Foreground" Value="{StaticResource PrimaryCtaFgBrush}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -478,15 +759,46 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5"
                             SnapsToDevicePixels="True">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PressScale" ScaleX="1" ScaleY="1"/>
+                        </Border.RenderTransform>
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#FFF5F6F8"/>
+                            <Setter TargetName="Bd" Property="Background" Value="#FFF7F8FA"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#FFC9CED8"/>
+                            <Setter TargetName="Bd" Property="Background" Value="#FFD0D5DF"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="0.96" Duration="0:0:0.12">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="PressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -494,11 +806,11 @@
         </Setter>
     </Style>
 
-    <!-- Modern Graphite TextBox -->
+    <!-- Modern Graphite TextBox (3:1+ visible border contrast on cards) -->
     <Style x:Key="ModernTextBoxStyle" TargetType="TextBox">
         <Setter Property="Background" Value="{StaticResource ControlBgBrush}"/>
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Padding" Value="10,7"/>
         <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}"/>
@@ -519,11 +831,11 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FF4B505E"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentPrimaryHoverBrush}"/>
-                            <Setter TargetName="Bd" Property="Background" Value="#FF2B2F37"/>
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource FocusBorderBrush}"/>
+                            <Setter TargetName="Bd" Property="Background" Value="#FF292D36"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -536,12 +848,12 @@
         <Setter Property="FontFamily" Value="{StaticResource MonoFontFamily}"/>
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Foreground" Value="#FFE2E5EC"/>
+        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="Cursor" Value="Hand"/>
     </Style>
 
-    <!-- Modern Pill Toggle Switch (Soft Silver-Sage Active) -->
+    <!-- Modern Animated Pill Toggle Switch (160ms ease-out thumb travel) -->
     <Style x:Key="ModernSwitchStyle" TargetType="CheckBox">
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
         <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}"/>
@@ -561,29 +873,47 @@
                                           Margin="0,0,14,0"/>
                         <Border x:Name="Track"
                                 Grid.Column="1"
-                                Width="40" Height="22"
-                                CornerRadius="11"
-                                Background="#FF2B2E36"
-                                BorderBrush="#FF424652"
+                                Width="42" Height="24"
+                                CornerRadius="12"
+                                Background="#FF272A33"
+                                BorderBrush="{StaticResource InputBorderBrush}"
                                 BorderThickness="1"
                                 VerticalAlignment="Center">
                             <Ellipse x:Name="Thumb"
                                      Width="16" Height="16"
-                                     Fill="#FFA0A5B0"
+                                     Fill="#FFA4AAB8"
                                      HorizontalAlignment="Left"
-                                     Margin="2,0,0,0"/>
+                                     VerticalAlignment="Center"
+                                     Margin="3,0,0,0"/>
                         </Border>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Track" Property="Background" Value="#FFCFD4DE"/>
-                            <Setter TargetName="Track" Property="BorderBrush" Value="#FFE5E8EE"/>
-                            <Setter TargetName="Thumb" Property="Fill" Value="#FF16181D"/>
-                            <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
-                            <Setter TargetName="Thumb" Property="Margin" Value="0,0,2,0"/>
+                            <Setter TargetName="Track" Property="Background" Value="#FFD8DCE4"/>
+                            <Setter TargetName="Track" Property="BorderBrush" Value="#FFECEEF2"/>
+                            <Setter TargetName="Thumb" Property="Fill" Value="#FF121316"/>
+                            <Setter TargetName="Thumb" Property="Margin" Value="21,0,0,0"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ThicknessAnimation Storyboard.TargetName="Thumb" Storyboard.TargetProperty="Margin" From="3,0,0,0" To="21,0,0,0" Duration="0:0:0.16">
+                                            <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                        </ThicknessAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <ThicknessAnimation Storyboard.TargetName="Thumb" Storyboard.TargetProperty="Margin" From="21,0,0,0" To="3,0,0,0" Duration="0:0:0.14">
+                                            <ThicknessAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></ThicknessAnimation.EasingFunction>
+                                        </ThicknessAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Track" Property="BorderBrush" Value="#FF727887"/>
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource FocusBorderBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -591,7 +921,7 @@
         </Setter>
     </Style>
 
-    <!-- Modern Dark Graphite ComboBox -->
+    <!-- Modern Dark Graphite ComboBox (Concentric 12px popup = 7px item + 5px pad) -->
     <Style x:Key="ModernComboBoxItemStyle" TargetType="ComboBoxItem">
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
@@ -604,8 +934,8 @@
                 <ControlTemplate TargetType="ComboBoxItem">
                     <Border x:Name="Bd"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="6"
-                            Margin="3,1"
+                            CornerRadius="7"
+                            Margin="0,1"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter/>
                     </Border>
@@ -627,7 +957,7 @@
     <Style x:Key="ModernComboBoxStyle" TargetType="ComboBox">
         <Setter Property="Background" Value="{StaticResource ControlBgBrush}"/>
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{StaticResource PanelBorderBrush}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Padding" Value="10,7,28,7"/>
         <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}"/>
@@ -646,13 +976,14 @@
                                 <ControlTemplate TargetType="ToggleButton">
                                     <Border x:Name="Bd"
                                             Background="{StaticResource ControlBgBrush}"
-                                            BorderBrush="{StaticResource PanelBorderBrush}"
+                                            BorderBrush="{StaticResource InputBorderBrush}"
                                             BorderThickness="1"
                                             CornerRadius="8">
                                         <Grid>
-                                            <Path Data="M6,9 L12,15 L18,9"
+                                            <!-- Iconoir nav-arrow-down -->
+                                            <Path Data="M6 9L12 15L18 9"
                                                   Stroke="{StaticResource TextMutedBrush}"
-                                                  StrokeThickness="1.8"
+                                                  StrokeThickness="1.65"
                                                   StrokeStartLineCap="Round"
                                                   StrokeEndLineCap="Round"
                                                   StrokeLineJoin="Round"
@@ -665,11 +996,11 @@
                                     </Border>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FF4B505E"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentPrimaryBrush}"/>
                                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBgBrush}"/>
                                         </Trigger>
                                         <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentPrimaryHoverBrush}"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource FocusBorderBrush}"/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -690,21 +1021,27 @@
                                AllowsTransparency="True"
                                Focusable="False"
                                PopupAnimation="Fade"
-                               VerticalOffset="4">
-                            <Border MinWidth="{TemplateBinding ActualWidth}"
-                                    MaxHeight="240"
-                                    Background="#FF1E2025"
-                                    BorderBrush="{StaticResource PanelBorderBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="10"
-                                    Padding="2,4">
-                                <Border.Effect>
-                                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.48" Color="Black"/>
-                                </Border.Effect>
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <StackPanel IsItemsHost="True"/>
-                                </ScrollViewer>
-                            </Border>
+                               VerticalOffset="5">
+                            <Grid Margin="10,4,10,14">
+                                <Border Background="#FF0D0E11"
+                                        CornerRadius="12"
+                                        IsHitTestVisible="False">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="20" ShadowDepth="6" Opacity="0.52" Color="Black"/>
+                                    </Border.Effect>
+                                </Border>
+                                <Border MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="240"
+                                        Background="#FF1E2026"
+                                        BorderBrush="{StaticResource PanelBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="12"
+                                        Padding="5">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel IsItemsHost="True"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Grid>
                         </Popup>
                     </Grid>
                 </ControlTemplate>

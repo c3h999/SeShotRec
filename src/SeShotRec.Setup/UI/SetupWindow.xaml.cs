@@ -13,11 +13,6 @@ public partial class SetupWindow : Window
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_CAPTION_COLOR = 35;
 
-    private static readonly SolidColorBrush OkFg = Freeze(Color.FromRgb(0x7D, 0xD3, 0xB0));
-    private static readonly SolidColorBrush OkBg = Freeze(Color.FromArgb(0x24, 0x4B, 0xA8, 0x86));
-    private static readonly SolidColorBrush WarnFg = Freeze(Color.FromRgb(0xE5, 0xB3, 0x5C));
-    private static readonly SolidColorBrush WarnBg = Freeze(Color.FromArgb(0x24, 0xD9, 0x9B, 0x38));
-
     private readonly InstallService _installService = new();
     private string? _installedExePath;
     private bool _isInstalling;
@@ -41,7 +36,7 @@ public partial class SetupWindow : Window
             int useDark = 1;
             DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, Marshal.SizeOf<int>());
 
-            int captionColor = 0x00221E1C; // #1C1E22 BGR
+            int captionColor = 0x001F1B19; // #191B1F BGR
             DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColor, Marshal.SizeOf<int>());
         }
         catch { }
@@ -49,30 +44,34 @@ public partial class SetupWindow : Window
 
     private async Task CheckFfmpegAsync()
     {
-        FfmpegStatusText.Text = "Проверка наличия FFmpeg...";
+        FfmpegStatusText.Text = "Проверка наличия FFmpeg…";
         string? ffmpeg = await Task.Run(InstallService.FindInstalledFfmpeg);
 
         if (!string.IsNullOrEmpty(ffmpeg))
         {
             FfmpegStatusIcon.Kind = "check";
-            FfmpegStatusIcon.Foreground = OkFg;
+            FfmpegStatusIcon.Foreground = BrushToken("SuccessTextBrush");
             FfmpegStatusText.Text = "FFmpeg уже установлен в системе";
-            FfmpegStatusText.Foreground = OkFg;
-            FfmpegStatusPill.Background = OkBg;
+            FfmpegStatusText.Foreground = BrushToken("SuccessTextBrush");
+            FfmpegStatusPill.Background = BrushToken("SuccessSubtleBgBrush");
+            FfmpegStatusPill.BorderBrush = BrushToken("SuccessSubtleBorderBrush");
             InstallFfmpegCheck.Visibility = Visibility.Collapsed;
             InstallFfmpegCheck.IsChecked = false;
         }
         else
         {
-            FfmpegStatusIcon.Kind = "alert-circle";
-            FfmpegStatusIcon.Foreground = WarnFg;
+            FfmpegStatusIcon.Kind = "warning-circle";
+            FfmpegStatusIcon.Foreground = BrushToken("PauseTextBrush");
             FfmpegStatusText.Text = "FFmpeg не найден (нужен для записи видео)";
-            FfmpegStatusText.Foreground = WarnFg;
-            FfmpegStatusPill.Background = WarnBg;
+            FfmpegStatusText.Foreground = BrushToken("PauseTextBrush");
+            FfmpegStatusPill.Background = BrushToken("PauseSubtleBgBrush");
+            FfmpegStatusPill.BorderBrush = BrushToken("PauseSubtleBorderBrush");
             InstallFfmpegCheck.Visibility = Visibility.Visible;
             InstallFfmpegCheck.IsChecked = true;
         }
     }
+
+    private Brush BrushToken(string key) => (Brush)FindResource(key);
 
     private void BrowseDir_Click(object sender, RoutedEventArgs e)
     {
@@ -176,13 +175,6 @@ public partial class SetupWindow : Window
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
         if (!_isInstalling) Close();
-    }
-
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
     }
 
     [DllImport("dwmapi.dll", PreserveSig = true)]

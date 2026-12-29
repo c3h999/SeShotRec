@@ -9,18 +9,6 @@ namespace SeShotRec.UI.Recording;
 
 public partial class RecordingControlBar : Window
 {
-    private static readonly SolidColorBrush PauseDotBrush = Freeze(Color.FromRgb(0xD9, 0x9B, 0x38));
-    private static readonly SolidColorBrush PauseBgBrush = Freeze(Color.FromArgb(0x26, 0xD9, 0x9B, 0x38));
-    private static readonly SolidColorBrush PauseBorderBrush = Freeze(Color.FromArgb(0x55, 0xD9, 0x9B, 0x38));
-
-    private static readonly SolidColorBrush RecDotBrush = Freeze(Color.FromRgb(0xD9, 0x4E, 0x5D));
-    private static readonly SolidColorBrush RecBgBrush = Freeze(Color.FromArgb(0x26, 0xD9, 0x4E, 0x5D));
-    private static readonly SolidColorBrush RecBorderBrush = Freeze(Color.FromArgb(0x44, 0xD9, 0x4E, 0x5D));
-
-    private static readonly SolidColorBrush SaveDotBrush = Freeze(Color.FromRgb(0xB8, 0xBE, 0xCA));
-    private static readonly SolidColorBrush SaveBgBrush = Freeze(Color.FromRgb(0x2B, 0x2E, 0x36));
-    private static readonly SolidColorBrush SaveBorderBrush = Freeze(Color.FromRgb(0x4A, 0x50, 0x5E));
-
     private readonly CaptureRegion _regionPx;
     private readonly CaptureRegion _virtualBoundsPx;
     private readonly Func<TimeSpan> _elapsedProvider;
@@ -108,18 +96,18 @@ public partial class RecordingControlBar : Window
         _isPaused = paused;
         if (paused)
         {
-            StatusDot.Fill = PauseDotBrush;
+            StatusDot.Fill = BrushToken("PauseAmberBrush");
             StatusDot.Opacity = 1.0;
-            StatusPill.Background = PauseBgBrush;
-            StatusPill.BorderBrush = PauseBorderBrush;
+            StatusPill.Background = BrushToken("PauseSubtleBgBrush");
+            StatusPill.BorderBrush = BrushToken("PauseSubtleBorderBrush");
             PauseResumeIcon.Kind = "play";
             PauseResumeLabel.Text = "Продолжить";
         }
         else
         {
-            StatusDot.Fill = RecDotBrush;
-            StatusPill.Background = RecBgBrush;
-            StatusPill.BorderBrush = RecBorderBrush;
+            StatusDot.Fill = BrushToken("RecordRoseBrush");
+            StatusPill.Background = BrushToken("RecordSubtleBgBrush");
+            StatusPill.BorderBrush = BrushToken("RecordSubtleBorderBrush");
             PauseResumeIcon.Kind = "pause";
             PauseResumeLabel.Text = "Пауза";
         }
@@ -131,19 +119,14 @@ public partial class RecordingControlBar : Window
         PauseResumeBtn.IsEnabled = false;
         StopBtn.IsEnabled = false;
         CancelBtn.IsEnabled = false;
-        StatusDot.Fill = SaveDotBrush;
+        StatusDot.Fill = BrushToken("AccentPrimaryHoverBrush");
         StatusDot.Opacity = 1.0;
-        StatusPill.Background = SaveBgBrush;
-        StatusPill.BorderBrush = SaveBorderBrush;
-        TimerText.Text = "Сохранение...";
+        StatusPill.Background = BrushToken("ControlBgBrush");
+        StatusPill.BorderBrush = BrushToken("PanelBorderBrush");
+        TimerText.Text = "Сохранение…";
     }
 
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
-    }
+    private Brush BrushToken(string key) => (Brush)FindResource(key);
 
     private void DragBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {

@@ -25,7 +25,7 @@ public partial class ConfirmUninstallWindow : Window
             int useDark = 1;
             Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, Marshal.SizeOf<int>());
 
-            int captionColor = 0x00181514; // #141518 BGR
+            int captionColor = 0x00161312; // #121316 BGR
             Win32Native.DwmSetWindowAttribute(hwnd, Win32Native.DWMWA_CAPTION_COLOR, ref captionColor, Marshal.SizeOf<int>());
         }
         catch { }

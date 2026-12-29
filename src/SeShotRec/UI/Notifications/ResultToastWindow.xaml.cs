@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using SeShotRec.Core.Models;
 using SeShotRec.Platform;
@@ -9,22 +10,6 @@ namespace SeShotRec.UI.Notifications;
 
 public partial class ResultToastWindow : Window
 {
-    private static readonly SolidColorBrush VideoFg = Freeze(Color.FromRgb(0xEA, 0x7A, 0x86));
-    private static readonly SolidColorBrush VideoBg = Freeze(Color.FromArgb(0x26, 0xD9, 0x4E, 0x5D));
-    private static readonly SolidColorBrush VideoBorder = Freeze(Color.FromArgb(0x44, 0xD9, 0x4E, 0x5D));
-
-    private static readonly SolidColorBrush ShotFg = Freeze(Color.FromRgb(0xE2, 0xE5, 0xEC));
-    private static readonly SolidColorBrush ShotBg = Freeze(Color.FromRgb(0x2A, 0x2D, 0x35));
-    private static readonly SolidColorBrush ShotBorder = Freeze(Color.FromRgb(0x45, 0x4A, 0x57));
-
-    private static readonly SolidColorBrush WarnFg = Freeze(Color.FromRgb(0xE5, 0xB3, 0x5C));
-    private static readonly SolidColorBrush WarnBg = Freeze(Color.FromArgb(0x26, 0xD9, 0x9B, 0x38));
-    private static readonly SolidColorBrush WarnBorder = Freeze(Color.FromArgb(0x44, 0xD9, 0x9B, 0x38));
-
-    private static readonly SolidColorBrush OkFg = Freeze(Color.FromRgb(0x7D, 0xD3, 0xB0));
-    private static readonly SolidColorBrush OkBg = Freeze(Color.FromArgb(0x26, 0x4B, 0xA8, 0x86));
-    private static readonly SolidColorBrush OkBorder = Freeze(Color.FromArgb(0x44, 0x4B, 0xA8, 0x86));
-
     private readonly string? _filePath;
     private readonly DisplayService _displayService;
     private readonly DispatcherTimer _closeTimer;
@@ -60,10 +45,25 @@ public partial class ResultToastWindow : Window
         Loaded += (_, _) =>
         {
             PositionOnActiveMonitor();
+            PlayEnterAnimation();
             _closeTimer.Start();
         };
 
         Closed += (_, _) => _closeTimer.Stop();
+    }
+
+    private void PlayEnterAnimation()
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            ToastSurface.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(120)));
+            return;
+        }
+
+        ToastSurface.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+        ToastSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8.0, 0.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
     }
 
     private void PositionOnActiveMonitor()
@@ -83,40 +83,37 @@ public partial class ResultToastWindow : Window
         string ext = string.IsNullOrEmpty(filePath) ? string.Empty : Path.GetExtension(filePath).ToLowerInvariant();
         if (ext == ".mp4" || title.Contains("Видео", StringComparison.OrdinalIgnoreCase))
         {
-            BadgeIcon.Kind = "film";
-            BadgeIcon.Foreground = VideoFg;
-            IconBadge.Background = VideoBg;
-            IconBadge.BorderBrush = VideoBorder;
+            BadgeIcon.Kind = "media-video";
+            BadgeIcon.Foreground = BrushToken("RecordTextBrush");
+            IconBadge.Background = BrushToken("RecordSubtleBgBrush");
+            IconBadge.BorderBrush = BrushToken("RecordSubtleBorderBrush");
         }
         else if (title.Contains("Скриншот", StringComparison.OrdinalIgnoreCase))
         {
             BadgeIcon.Kind = "camera";
-            BadgeIcon.Foreground = ShotFg;
-            IconBadge.Background = ShotBg;
-            IconBadge.BorderBrush = ShotBorder;
+            BadgeIcon.Foreground = BrushToken("TextPrimaryBrush");
+            IconBadge.Background = BrushToken("ControlBgBrush");
+            IconBadge.BorderBrush = BrushToken("PanelBorderBrush");
         }
-        else if (title.Contains("Ошибка", StringComparison.OrdinalIgnoreCase) || title.Contains("Предупреждение", StringComparison.OrdinalIgnoreCase) || title.Contains("прервана", StringComparison.OrdinalIgnoreCase))
+        else if (title.Contains("Ошибка", StringComparison.OrdinalIgnoreCase) ||
+                 title.Contains("Предупреждение", StringComparison.OrdinalIgnoreCase) ||
+                 title.Contains("прервана", StringComparison.OrdinalIgnoreCase))
         {
-            BadgeIcon.Kind = "alert-circle";
-            BadgeIcon.Foreground = WarnFg;
-            IconBadge.Background = WarnBg;
-            IconBadge.BorderBrush = WarnBorder;
+            BadgeIcon.Kind = "warning-circle";
+            BadgeIcon.Foreground = BrushToken("PauseTextBrush");
+            IconBadge.Background = BrushToken("PauseSubtleBgBrush");
+            IconBadge.BorderBrush = BrushToken("PauseSubtleBorderBrush");
         }
         else
         {
             BadgeIcon.Kind = "check";
-            BadgeIcon.Foreground = OkFg;
-            IconBadge.Background = OkBg;
-            IconBadge.BorderBrush = OkBorder;
+            BadgeIcon.Foreground = BrushToken("SuccessTextBrush");
+            IconBadge.Background = BrushToken("SuccessSubtleBgBrush");
+            IconBadge.BorderBrush = BrushToken("SuccessSubtleBorderBrush");
         }
     }
 
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
-    }
+    private Brush BrushToken(string key) => (Brush)FindResource(key);
 
     private void Window_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) => _closeTimer.Stop();
     private void Window_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e) => _closeTimer.Start();
@@ -155,7 +152,7 @@ public partial class ResultToastWindow : Window
         {
             ClipboardService.CopyFile(_filePath);
             CopyBtnIcon.Kind = "check";
-            CopyBtnIcon.Foreground = OkFg;
+            CopyBtnIcon.Foreground = BrushToken("SuccessTextBrush");
             CopyBtnLabel.Text = "Скопировано";
         }
         catch { }
