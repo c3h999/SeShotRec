@@ -59,9 +59,19 @@ const WM_UPDATE_CHECK_DONE: u32 = 0x8000 + 40;
 
 pub enum SettingsOutcome {
     Cancelled,
-    Saved(AppSettings),
+    Saved(Box<AppSettings>),
     RequestUninstall { remove_user_settings: bool },
     ExitForInstaller,
+}
+
+enum SettingsDeferred {
+    None,
+    BrowseScreenshots,
+    BrowseVideos,
+    BrowseFfmpeg,
+    ConfirmUninstall,
+    ShowUpdateDialog(ssr_core::updater::ReleaseUpdateInfo),
+    Destroy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -465,7 +475,7 @@ impl SettingsState {
         }
     }
 
-    fn handle_click(&mut self, hwnd: HWND, id: HitId) {
+    fn handle_click(&mut self, hwnd: HWND, id: HitId) -> SettingsDeferred {
         self.capturing_hotkey = None;
         match id {
             HitId::DropdownItem(kind, idx) => {
@@ -475,29 +485,17 @@ impl SettingsState {
             HitId::Combo(kind) => {
                 if self.open_dropdown.as_ref().map(|d| d.kind) == Some(kind) {
                     self.open_dropdown = None;
-                } else if let Some(&(_, anchor)) = self.scroll_hits.iter().find(|(h, _)| *h == HitId::Combo(kind)) {
+                } else if let Some(&(_, anchor)) =
+                    self.scroll_hits.iter().find(|(h, _)| *h == HitId::Combo(kind))
+                {
                     self.open_dropdown = Some(OpenDropdown { kind, anchor });
                     self.dropdown_t = 0.0;
                 }
                 self.mark_anim();
             }
-            HitId::BrowseScreenshots => {
-                if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку для скриншотов") {
-                    self.draft.screenshots_folder = dir.to_string_lossy().into_owned();
-                }
-            }
-            HitId::BrowseVideos => {
-                if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку для видео") {
-                    self.draft.videos_folder = dir.to_string_lossy().into_owned();
-                }
-            }
-            HitId::BrowseFfmpeg => {
-                if let Some(path) = pick_ffmpeg_exe_dialog(hwnd) {
-                    self.draft.ffmpeg_path = path.to_string_lossy().into_owned();
-                    self.ffmpeg_resolved = resolve_ffmpeg_path(&self.draft.ffmpeg_path)
-                        .map(|p| p.to_string_lossy().into_owned());
-                }
-            }
+            HitId::BrowseScreenshots => return SettingsDeferred::BrowseScreenshots,
+            HitId::BrowseVideos => return SettingsDeferred::BrowseVideos,
+            HitId::BrowseFfmpeg => return SettingsDeferred::BrowseFfmpeg,
             HitId::ToggleQuickSave => {
                 self.draft.quick_save_on_ctrl_s = !self.draft.quick_save_on_ctrl_s;
                 self.mark_anim();
@@ -553,27 +551,17 @@ impl SettingsState {
                     });
                 }
             }
-            HitId::UninstallApp => {
-                if let Some(remove_user_settings) = show_confirm_uninstall_dialog() {
-                    self.outcome = SettingsOutcome::RequestUninstall { remove_user_settings };
-                    unsafe {
-                        let _ = DestroyWindow(hwnd);
-                    }
-                }
-            }
+            HitId::UninstallApp => return SettingsDeferred::ConfirmUninstall,
             HitId::Cancel => {
                 self.outcome = SettingsOutcome::Cancelled;
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
+                return SettingsDeferred::Destroy;
             }
             HitId::Save => {
-                self.outcome = SettingsOutcome::Saved(self.draft.clone());
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
+                self.outcome = SettingsOutcome::Saved(Box::new(self.draft.clone()));
+                return SettingsDeferred::Destroy;
             }
         }
+        SettingsDeferred::None
     }
 
     fn render(&mut self) {
@@ -954,6 +942,7 @@ impl SettingsState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_path_row(
         &mut self,
         rt: &ID2D1RenderTarget,
@@ -1040,205 +1029,296 @@ unsafe extern "system" fn settings_wnd_proc(
 ) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_PAINT => {
-                st.render();
-                let _ = ValidateRect(hwnd, None);
-                return LRESULT(0);
-            }
-            WM_MOUSEWHEEL => {
-                st.open_dropdown = None;
-                let delta = ((wparam.0 >> 16) as i16) as f32;
-                st.target_scroll_y = (st.target_scroll_y - delta * 0.72).clamp(0.0, st.max_scroll);
-                st.mark_anim();
-                return LRESULT(0);
-            }
-            WM_SETCURSOR => {
-                let id = if st.hovered.is_some() || st.dragging_scrollbar {
-                    IDC_HAND
-                } else {
-                    IDC_ARROW
-                };
-                if let Ok(cur) = LoadCursorW(None, id) {
-                    SetCursor(cur);
+        let mut deferred = SettingsDeferred::None;
+        let mut set_capture = false;
+        let mut release_capture = false;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_ERASEBKGND => handled = Some(LRESULT(1)),
+                WM_PAINT => {
+                    st.render();
+                    let _ = ValidateRect(hwnd, None);
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(1);
-            }
-            WM_CAPTURECHANGED => {
-                if st.dragging_scrollbar || st.pressed.is_some() {
-                    st.dragging_scrollbar = false;
-                    st.pressed = None;
-                    st.dirty = true;
+                WM_MOUSEWHEEL => {
+                    st.open_dropdown = None;
+                    let delta = ((wparam.0 >> 16) as i16) as f32;
+                    st.target_scroll_y =
+                        (st.target_scroll_y - delta * 0.72).clamp(0.0, st.max_scroll);
+                    st.mark_anim();
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
-            }
-            WM_KEYUP => {
-                // Windows often emits only WM_KEYUP (not WM_KEYDOWN) for PrintScreen (VK_SNAPSHOT)
-                let vk = wparam.0 as u32;
-                if vk == VK_SNAPSHOT.0 as u32 {
-                    if let Some(idx) = st.capturing_hotkey {
-                        let mut mods = 0u32;
-                        if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_CONTROL; }
-                        if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_SHIFT; }
-                        if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_ALT; }
-                        if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32)) as u16 & 0x8000) != 0 { mods |= MOD_WIN; }
-                        let formatted = format_hotkey(mods, vk);
-                        if !formatted.is_empty() {
-                            *st.hotkey_mut(idx) = formatted;
-                            st.capturing_hotkey = None;
-                            st.dirty = true;
-                        }
-                        return LRESULT(0);
-                    }
-                }
-            }
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let vk = wparam.0 as u32;
-                if let Some(idx) = st.capturing_hotkey {
-                    if vk == VK_ESCAPE.0 as u32 {
-                        st.capturing_hotkey = None;
-                        st.dirty = true;
-                        return LRESULT(0);
-                    }
-                    if vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32 {
-                        st.hotkey_mut(idx).clear();
-                        st.capturing_hotkey = None;
-                        st.dirty = true;
-                        return LRESULT(0);
-                    }
-                    if !is_modifier_vk(vk) {
-                        let mut mods = 0u32;
-                        if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_CONTROL; }
-                        if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_SHIFT; }
-                        if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_ALT; }
-                        if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32)) as u16 & 0x8000) != 0 { mods |= MOD_WIN; }
-                        let formatted = format_hotkey(mods, vk);
-                        if !formatted.is_empty() {
-                            *st.hotkey_mut(idx) = formatted;
-                            st.capturing_hotkey = None;
-                            st.dirty = true;
-                        }
-                    }
-                    return LRESULT(0);
-                } else if vk == VK_ESCAPE.0 as u32 {
-                    if st.open_dropdown.is_some() {
-                        st.open_dropdown = None;
-                        st.mark_anim();
+                WM_SETCURSOR => {
+                    let id = if st.hovered.is_some() || st.dragging_scrollbar {
+                        IDC_HAND
                     } else {
-                        let _ = DestroyWindow(hwnd);
+                        IDC_ARROW
+                    };
+                    if let Ok(cur) = LoadCursorW(None, id) {
+                        SetCursor(cur);
                     }
-                    return LRESULT(0);
+                    handled = Some(LRESULT(1));
                 }
-            }
-            WM_UPDATE_CHECK_DONE => {
-                st.checking_updates = false;
-                let res = st.update_check_slot.lock().ok().and_then(|mut g| g.take());
-                if let Some(r) = res {
-                    match r.status {
-                        UpdateCheckStatus::UpToDate => {
-                            st.update_status_ok = true;
-                            st.update_status = format!("У вас последняя версия ({})", SemVer::current().display_tag());
+                WM_CAPTURECHANGED => {
+                    if st.dragging_scrollbar || st.pressed.is_some() {
+                        st.dragging_scrollbar = false;
+                        st.pressed = None;
+                        st.dirty = true;
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_KEYUP => {
+                    // Windows often emits only WM_KEYUP (not WM_KEYDOWN) for PrintScreen (VK_SNAPSHOT)
+                    let vk = wparam.0 as u32;
+                    if vk == VK_SNAPSHOT.0 as u32 {
+                        if let Some(idx) = st.capturing_hotkey {
+                            let mut mods = 0u32;
+                            if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
+                                mods |= MOD_CONTROL;
+                            }
+                            if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 {
+                                mods |= MOD_SHIFT;
+                            }
+                            if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
+                                mods |= MOD_ALT;
+                            }
+                            if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32))
+                                as u16
+                                & 0x8000)
+                                != 0
+                            {
+                                mods |= MOD_WIN;
+                            }
+                            let formatted = format_hotkey(mods, vk);
+                            if !formatted.is_empty() {
+                                *st.hotkey_mut(idx) = formatted;
+                                st.capturing_hotkey = None;
+                                st.dirty = true;
+                            }
+                            handled = Some(LRESULT(0));
                         }
-                        UpdateCheckStatus::UpdateAvailable => {
-                            if let Some(info) = r.update {
-                                let tag = info.tag_name.clone();
-                                st.update_status_ok = true;
-                                st.update_status = format!("Доступна версия {tag}");
-                                match show_update_available_dialog(info) {
-                                    UpdateDialogOutcome::LaunchedInstaller => {
-                                        st.outcome = SettingsOutcome::ExitForInstaller;
-                                        let _ = DestroyWindow(hwnd);
-                                        return LRESULT(0);
-                                    }
-                                    UpdateDialogOutcome::Postpone => {
-                                        // Persist postpone immediately and sync into draft so Cancel/Save won't overwrite it
-                                        let mut svc = SettingsService::load_default();
-                                        svc.postpone_update(&tag, 3 * 24 * 3600);
-                                        st.draft.postponed_update_version = svc.current.postponed_update_version;
-                                        st.draft.postponed_update_until_utc = svc.current.postponed_update_until_utc;
-                                    }
-                                    UpdateDialogOutcome::Closed => {}
-                                }
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    let vk = wparam.0 as u32;
+                    if let Some(idx) = st.capturing_hotkey {
+                        if vk == VK_ESCAPE.0 as u32 {
+                            st.capturing_hotkey = None;
+                            st.dirty = true;
+                        } else if vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32 {
+                            st.hotkey_mut(idx).clear();
+                            st.capturing_hotkey = None;
+                            st.dirty = true;
+                        } else if !is_modifier_vk(vk) {
+                            let mut mods = 0u32;
+                            if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
+                                mods |= MOD_CONTROL;
+                            }
+                            if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 {
+                                mods |= MOD_SHIFT;
+                            }
+                            if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
+                                mods |= MOD_ALT;
+                            }
+                            if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32))
+                                as u16
+                                & 0x8000)
+                                != 0
+                            {
+                                mods |= MOD_WIN;
+                            }
+                            let formatted = format_hotkey(mods, vk);
+                            if !formatted.is_empty() {
+                                *st.hotkey_mut(idx) = formatted;
+                                st.capturing_hotkey = None;
+                                st.dirty = true;
                             }
                         }
-                        UpdateCheckStatus::Failed => {
-                            st.update_status_ok = false;
-                            st.update_status = r.error_message.unwrap_or_else(|| "Не удалось проверить обновления".to_string());
+                        handled = Some(LRESULT(0));
+                    } else if vk == VK_ESCAPE.0 as u32 {
+                        if st.open_dropdown.is_some() {
+                            st.open_dropdown = None;
+                            st.mark_anim();
+                        } else {
+                            deferred = SettingsDeferred::Destroy;
+                        }
+                        handled = Some(LRESULT(0));
+                    }
+                }
+                WM_UPDATE_CHECK_DONE => {
+                    st.checking_updates = false;
+                    let res = st.update_check_slot.lock().ok().and_then(|mut g| g.take());
+                    if let Some(r) = res {
+                        match r.status {
+                            UpdateCheckStatus::UpToDate => {
+                                st.update_status_ok = true;
+                                st.update_status = format!(
+                                    "У вас последняя версия ({})",
+                                    SemVer::current().display_tag()
+                                );
+                            }
+                            UpdateCheckStatus::UpdateAvailable => {
+                                if let Some(info) = r.update {
+                                    st.update_status_ok = true;
+                                    st.update_status = format!("Доступна версия {}", info.tag_name);
+                                    deferred = SettingsDeferred::ShowUpdateDialog(info);
+                                }
+                            }
+                            UpdateCheckStatus::Failed => {
+                                st.update_status_ok = false;
+                                st.update_status = r
+                                    .error_message
+                                    .unwrap_or_else(|| "Не удалось проверить обновления".to_string());
+                            }
                         }
                     }
-                }
-                st.dirty = true;
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                if st.dragging_scrollbar && st.max_scroll > 1.0 {
-                    let view_h = st.h_dip - st.header_h() - st.footer_h();
-                    let track_h = (view_h - 16.0 - st.scrollbar_thumb.h).max(1.0);
-                    let rel = (y - st.scrollbar_drag_offset - (st.header_h() + 8.0)) / track_h;
-                    let target = (rel.clamp(0.0, 1.0)) * st.max_scroll;
-                    st.target_scroll_y = target;
-                    st.scroll_y = target;
                     st.dirty = true;
-                    return LRESULT(0);
+                    handled = Some(LRESULT(0));
                 }
-                let h = st.hit(x, y);
-                if h != st.hovered {
-                    st.hovered = h;
-                    st.mark_anim();
-                }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                if st.scrollbar_thumb.w > 0.0 && st.scrollbar_thumb.contains(x, y) {
-                    st.open_dropdown = None;
-                    st.dragging_scrollbar = true;
-                    st.scrollbar_drag_offset = y - st.scrollbar_thumb.y;
-                    SetCapture(hwnd);
-                    st.dirty = true;
-                    return LRESULT(0);
-                }
-                let hit = st.hit(x, y);
-                if hit.is_none() && st.open_dropdown.is_some() {
-                    st.open_dropdown = None;
-                    st.mark_anim();
-                    return LRESULT(0);
-                }
-                st.pressed = hit;
-                st.mark_anim();
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                if st.dragging_scrollbar {
-                    st.dragging_scrollbar = false;
-                    let _ = ReleaseCapture();
-                    st.dirty = true;
-                    return LRESULT(0);
-                }
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
-                    if p == h {
-                        st.handle_click(hwnd, h);
+                WM_MOUSEMOVE => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    if st.dragging_scrollbar && st.max_scroll > 1.0 {
+                        let view_h = st.h_dip - st.header_h() - st.footer_h();
+                        let track_h = (view_h - 16.0 - st.scrollbar_thumb.h).max(1.0);
+                        let rel = (y - st.scrollbar_drag_offset - (st.header_h() + 8.0)) / track_h;
+                        let target = rel.clamp(0.0, 1.0) * st.max_scroll;
+                        st.target_scroll_y = target;
+                        st.scroll_y = target;
+                        st.dirty = true;
+                    } else {
+                        let h = st.hit(x, y);
+                        if h != st.hovered {
+                            st.hovered = h;
+                            st.mark_anim();
+                        }
                     }
+                    handled = Some(LRESULT(0));
                 }
-                st.mark_anim();
-                return LRESULT(0);
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    if st.scrollbar_thumb.w > 0.0 && st.scrollbar_thumb.contains(x, y) {
+                        st.open_dropdown = None;
+                        st.dragging_scrollbar = true;
+                        st.scrollbar_drag_offset = y - st.scrollbar_thumb.y;
+                        set_capture = true;
+                        st.dirty = true;
+                    } else {
+                        let hit = st.hit(x, y);
+                        if hit.is_none() && st.open_dropdown.is_some() {
+                            st.open_dropdown = None;
+                            st.mark_anim();
+                        } else {
+                            st.pressed = hit;
+                            st.mark_anim();
+                        }
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONUP => {
+                    if st.dragging_scrollbar {
+                        st.dragging_scrollbar = false;
+                        release_capture = true;
+                        st.dirty = true;
+                    } else {
+                        let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                        let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                        if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
+                            if p == h {
+                                deferred = st.handle_click(hwnd, h);
+                            }
+                        }
+                        st.mark_anim();
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_CLOSE => {
+                    deferred = SettingsDeferred::Destroy;
+                    handled = Some(LRESULT(0));
+                }
+                WM_DESTROY => {
+                    st.closed = true;
+                    handled = Some(LRESULT(0));
+                }
+                _ => {}
             }
-            WM_CLOSE => {
+        }
+
+        // Execute Win32 calls & nested modal dialogs strictly outside `&mut SettingsState`!
+        if set_capture {
+            SetCapture(hwnd);
+        }
+        if release_capture {
+            let _ = ReleaseCapture();
+        }
+        match deferred {
+            SettingsDeferred::None => {}
+            SettingsDeferred::BrowseScreenshots => {
+                if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку для скриншотов") {
+                    let st = &mut *ptr;
+                    st.draft.screenshots_folder = dir.to_string_lossy().into_owned();
+                    st.dirty = true;
+                }
+            }
+            SettingsDeferred::BrowseVideos => {
+                if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку для видео") {
+                    let st = &mut *ptr;
+                    st.draft.videos_folder = dir.to_string_lossy().into_owned();
+                    st.dirty = true;
+                }
+            }
+            SettingsDeferred::BrowseFfmpeg => {
+                if let Some(path) = pick_ffmpeg_exe_dialog(hwnd) {
+                    let st = &mut *ptr;
+                    st.draft.ffmpeg_path = path.to_string_lossy().into_owned();
+                    st.ffmpeg_resolved = resolve_ffmpeg_path(&st.draft.ffmpeg_path)
+                        .map(|p| p.to_string_lossy().into_owned());
+                    st.dirty = true;
+                }
+            }
+            SettingsDeferred::ConfirmUninstall => {
+                if let Some(remove_user_settings) = show_confirm_uninstall_dialog() {
+                    {
+                        let st = &mut *ptr;
+                        st.outcome = SettingsOutcome::RequestUninstall {
+                            remove_user_settings,
+                        };
+                    }
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+            SettingsDeferred::ShowUpdateDialog(info) => {
+                let tag = info.tag_name.clone();
+                match show_update_available_dialog(info) {
+                    UpdateDialogOutcome::LaunchedInstaller => {
+                        {
+                            let st = &mut *ptr;
+                            st.outcome = SettingsOutcome::ExitForInstaller;
+                        }
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    UpdateDialogOutcome::Postpone => {
+                        let mut svc = SettingsService::load_default();
+                        svc.postpone_update(&tag, 3 * 24 * 3600);
+                        let st = &mut *ptr;
+                        st.draft.postponed_update_version = svc.current.postponed_update_version;
+                        st.draft.postponed_update_until_utc =
+                            svc.current.postponed_update_until_utc;
+                        st.dirty = true;
+                    }
+                    UpdateDialogOutcome::Closed => {}
+                }
+            }
+            SettingsDeferred::Destroy => {
                 let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
             }
-            WM_DESTROY => {
-                st.closed = true;
-                return LRESULT(0);
-            }
-            _ => {}
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)

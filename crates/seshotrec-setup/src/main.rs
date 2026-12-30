@@ -219,6 +219,12 @@ fn main() {
     }
 }
 
+enum SetupDeferred {
+    None,
+    BrowseDir,
+    Destroy,
+}
+
 impl SetupState {
     fn mark_anim(&mut self) {
         self.needs_anim = true;
@@ -286,17 +292,10 @@ impl SetupState {
         });
     }
 
-    fn handle_click(&mut self, hwnd: HWND, id: SetupHit) {
+    fn handle_click(&mut self, hwnd: HWND, id: SetupHit) -> SetupDeferred {
         match id {
             SetupHit::BrowseDir if self.phase == Phase::Configure => {
-                if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку установки SeShotRec") {
-                    let chosen = if dir.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("SeShotRec")).unwrap_or(false) {
-                        dir
-                    } else {
-                        dir.join("SeShotRec")
-                    };
-                    self.options.install_dir = chosen;
-                }
+                return SetupDeferred::BrowseDir;
             }
             SetupHit::ToggleDesktop if self.phase == Phase::Configure => {
                 self.options.create_desktop_shortcut = !self.options.create_desktop_shortcut;
@@ -327,13 +326,14 @@ impl SetupState {
                         launch_installed_exe(exe);
                     }
                 }
-                unsafe { let _ = DestroyWindow(hwnd); }
+                return SetupDeferred::Destroy;
             }
-            SetupHit::Cancel if self.phase != Phase::Installing => unsafe {
-                let _ = DestroyWindow(hwnd);
-            },
+            SetupHit::Cancel if self.phase != Phase::Installing => {
+                return SetupDeferred::Destroy;
+            }
             _ => {}
         }
+        SetupDeferred::None
     }
 
     fn render(&mut self) {
@@ -479,78 +479,109 @@ impl SetupState {
 unsafe extern "system" fn setup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SetupState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_PAINT => {
-                st.render();
-                let _ = ValidateRect(hwnd, None);
-                return LRESULT(0);
-            }
-            WM_INSTALL_PROGRESS => {
-                st.mark_anim();
-                return LRESULT(0);
-            }
-            WM_INSTALL_DONE => {
-                let res = st.result_slot.lock().ok().and_then(|mut g| g.take());
-                if let Some(r) = res {
-                    match r {
-                        Ok(exe) => {
-                            st.installed_exe = Some(exe);
-                            st.phase = Phase::Done;
-                        }
-                        Err(e) => {
-                            st.error_message = e;
-                            st.phase = Phase::Error;
-                        }
-                    }
+        let mut deferred = SetupDeferred::None;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_ERASEBKGND => handled = Some(LRESULT(1)),
+                WM_PAINT => {
+                    st.render();
+                    let _ = ValidateRect(hwnd, None);
+                    handled = Some(LRESULT(0));
                 }
-                st.mark_anim();
-                return LRESULT(0);
-            }
-            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && st.phase != Phase::Installing => {
-                let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                let h = st.hit(x, y);
-                if h != st.hovered {
-                    st.hovered = h;
+                WM_INSTALL_PROGRESS => {
                     st.mark_anim();
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                st.pressed = st.hit(x, y);
-                st.mark_anim();
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
-                    if p == h {
-                        st.handle_click(hwnd, h);
+                WM_INSTALL_DONE => {
+                    let res = st.result_slot.lock().ok().and_then(|mut g| g.take());
+                    if let Some(r) = res {
+                        match r {
+                            Ok(exe) => {
+                                st.installed_exe = Some(exe);
+                                st.phase = Phase::Done;
+                            }
+                            Err(e) => {
+                                st.error_message = e;
+                                st.phase = Phase::Error;
+                            }
+                        }
                     }
+                    st.mark_anim();
+                    handled = Some(LRESULT(0));
                 }
-                st.mark_anim();
-                return LRESULT(0);
-            }
-            WM_CLOSE => {
-                if st.phase != Phase::Installing {
-                    let _ = DestroyWindow(hwnd);
+                WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && st.phase != Phase::Installing => {
+                    deferred = SetupDeferred::Destroy;
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
+                WM_MOUSEMOVE => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    let h = st.hit(x, y);
+                    if h != st.hovered {
+                        st.hovered = h;
+                        st.mark_anim();
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    st.pressed = st.hit(x, y);
+                    st.mark_anim();
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
+                        if p == h {
+                            deferred = st.handle_click(hwnd, h);
+                        }
+                    }
+                    st.mark_anim();
+                    handled = Some(LRESULT(0));
+                }
+                WM_CLOSE => {
+                    if st.phase != Phase::Installing {
+                        deferred = SetupDeferred::Destroy;
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_DESTROY => {
+                    st.closed = true;
+                    handled = Some(LRESULT(0));
+                }
+                _ => {}
             }
-            WM_DESTROY => {
-                st.closed = true;
-                return LRESULT(0);
+        }
+
+        match deferred {
+            SetupDeferred::None => {}
+            SetupDeferred::BrowseDir => {
+                if let Some(dir) = pick_folder_dialog(hwnd, "Выберите папку установки SeShotRec") {
+                    let chosen = if dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("SeShotRec"))
+                        .unwrap_or(false)
+                    {
+                        dir
+                    } else {
+                        dir.join("SeShotRec")
+                    };
+                    let st = &mut *ptr;
+                    st.options.install_dir = chosen;
+                    st.dirty = true;
+                }
             }
-            _ => {}
+            SetupDeferred::Destroy => {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)

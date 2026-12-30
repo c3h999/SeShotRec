@@ -30,6 +30,8 @@ use ssr_core::settings::{to_wide_null, SettingsService};
 use ssr_core::uninstaller::perform_uninstall;
 use ssr_core::updater::{check_for_update, ReleaseUpdateInfo, UpdateCheckStatus};
 use ssr_ui::win32_window::{module_handle, register_window_class};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
@@ -70,6 +72,13 @@ struct ActiveRecording {
     bar: Option<RecordingControlBar>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeferredMainTask {
+    StartCapture,
+    OpenSettings,
+    HandleBgUpdate,
+}
+
 struct AppController {
     hwnd: HWND,
     settings: SettingsService,
@@ -79,6 +88,7 @@ struct AppController {
     finalizing: bool,
     active_recording: Option<ActiveRecording>,
     registered_hotkeys: Vec<i32>,
+    deferred_tasks: VecDeque<DeferredMainTask>,
 }
 
 impl AppController {
@@ -153,20 +163,21 @@ impl AppController {
         });
     }
 
-    fn on_bg_update_found(&mut self) {
+    fn take_bg_update_if_ready(&mut self) -> Option<ReleaseUpdateInfo> {
         if self.overlay_active || self.settings_open || self.active_recording.is_some() {
-            return;
+            return None;
         }
-        let Some(info) = BG_UPDATE_INFO.lock().ok().and_then(|mut g| g.take()) else {
-            return;
-        };
+        let info = BG_UPDATE_INFO.lock().ok().and_then(|mut g| g.take())?;
         if self.settings.is_update_postponed(&info.tag_name) {
-            return;
+            return None;
         }
-        let tag = info.tag_name.clone();
-        match show_update_available_dialog(info) {
+        Some(info)
+    }
+
+    fn apply_bg_update_outcome(&mut self, tag: &str, outcome: UpdateDialogOutcome) {
+        match outcome {
             UpdateDialogOutcome::Postpone => {
-                self.settings.postpone_update(&tag, POSTPONE_THREE_DAYS_SECS);
+                self.settings.postpone_update(tag, POSTPONE_THREE_DAYS_SECS);
             }
             UpdateDialogOutcome::LaunchedInstaller => unsafe {
                 let _ = DestroyWindow(self.hwnd);
@@ -176,17 +187,22 @@ impl AppController {
         trim_working_set();
     }
 
-    fn start_capture_overlay(&mut self) {
-        if self.overlay_active || self.settings_open || self.active_recording.is_some() || self.finalizing {
-            return;
+    fn begin_capture_overlay(
+        &mut self,
+    ) -> Option<(CaptureRegion, ssr_core::image_export::BgraFrame, bool, bool, bool)> {
+        if self.overlay_active
+            || self.settings_open
+            || self.active_recording.is_some()
+            || self.finalizing
+        {
+            return None;
         }
         self.overlay_active = true;
         // Close any open tray popup or toast before freezing the desktop image
         close_tray_menu();
         close_active_toast();
 
-        let capture = capture_virtual_screen();
-        let Ok((bounds, screen)) = capture else {
+        let Ok((bounds, screen)) = capture_virtual_screen() else {
             self.overlay_active = false;
             if self.settings.current.show_notifications {
                 show_toast(
@@ -196,25 +212,19 @@ impl AppController {
                     None,
                 );
             }
-            return;
+            return None;
         };
 
-        let sys_audio = self.settings.current.record_system_audio;
-        let mic = self.settings.current.record_microphone;
-        let quick_save = self.settings.current.quick_save_on_ctrl_s;
-
-        let outcome = run_selection_overlay(
+        Some((
             bounds,
             screen,
-            sys_audio,
-            mic,
-            quick_save,
-            |new_sys, new_mic| {
-                let mut svc = SettingsService::load_default();
-                svc.update_audio_preferences(new_sys, new_mic);
-            },
-        );
+            self.settings.current.record_system_audio,
+            self.settings.current.record_microphone,
+            self.settings.current.quick_save_on_ctrl_s,
+        ))
+    }
 
+    fn finish_capture_overlay(&mut self, outcome: OverlayOutcome) {
         self.overlay_active = false;
         let refreshed = SettingsService::load_default();
         self.settings.current.record_system_audio = refreshed.current.record_system_audio;
@@ -292,13 +302,16 @@ impl AppController {
         trim_working_set();
     }
 
-    fn open_settings(&mut self) {
+    fn begin_settings(&mut self) -> Option<ssr_core::settings::AppSettings> {
         if self.settings_open || self.overlay_active {
-            return;
+            return None;
         }
         self.settings.sync_autostart_from_registry();
         self.settings_open = true;
-        let outcome = show_settings_window(&self.settings.current);
+        Some(self.settings.current.clone())
+    }
+
+    fn finish_settings(&mut self, outcome: SettingsOutcome) {
         self.settings_open = false;
 
         match outcome {
@@ -311,6 +324,7 @@ impl AppController {
                     refreshed.current.postponed_update_until_utc;
             }
             SettingsOutcome::Saved(updated) => {
+                let updated = *updated;
                 let want_admin = updated.run_as_administrator;
                 self.settings.save(updated);
                 self.register_hotkeys();
@@ -478,7 +492,7 @@ impl AppController {
 
     fn handle_menu_action(&mut self, action: usize) {
         match action {
-            MENU_ACTION_CAPTURE => self.start_capture_overlay(),
+            MENU_ACTION_CAPTURE => self.deferred_tasks.push_back(DeferredMainTask::StartCapture),
             MENU_ACTION_RECORD_FULLSCREEN => {
                 let bounds = virtual_screen_bounds();
                 self.start_recording(
@@ -495,7 +509,7 @@ impl AppController {
                 self.settings.ensure_save_folders_exist();
                 open_path_in_shell(&PathBuf::from(&self.settings.current.videos_folder));
             }
-            MENU_ACTION_SETTINGS => self.open_settings(),
+            MENU_ACTION_SETTINGS => self.deferred_tasks.push_back(DeferredMainTask::OpenSettings),
             MENU_ACTION_EXIT => {
                 if self.active_recording.is_some() {
                     self.cancel_recording();
@@ -505,6 +519,50 @@ impl AppController {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn drain_deferred_tasks(cell: &RefCell<AppController>) {
+    loop {
+        let task = cell.borrow_mut().deferred_tasks.pop_front();
+        let Some(t) = task else {
+            break;
+        };
+        // Never hold RefCell borrow across modal windows so live recording timers/controls stay responsive!
+        match t {
+            DeferredMainTask::StartCapture => {
+                let prep = cell.borrow_mut().begin_capture_overlay();
+                if let Some((bounds, screen, sys_audio, mic, quick_save)) = prep {
+                    let outcome = run_selection_overlay(
+                        bounds,
+                        screen,
+                        sys_audio,
+                        mic,
+                        quick_save,
+                        |new_sys, new_mic| {
+                            let mut svc = SettingsService::load_default();
+                            svc.update_audio_preferences(new_sys, new_mic);
+                        },
+                    );
+                    cell.borrow_mut().finish_capture_overlay(outcome);
+                }
+            }
+            DeferredMainTask::OpenSettings => {
+                let current = cell.borrow_mut().begin_settings();
+                if let Some(cfg) = current {
+                    let outcome = show_settings_window(&cfg);
+                    cell.borrow_mut().finish_settings(outcome);
+                }
+            }
+            DeferredMainTask::HandleBgUpdate => {
+                let info_opt = cell.borrow_mut().take_bg_update_if_ready();
+                if let Some(info) = info_opt {
+                    let tag = info.tag_name.clone();
+                    let outcome = show_update_available_dialog(info);
+                    cell.borrow_mut().apply_bg_update_outcome(&tag, outcome);
+                }
+            }
         }
     }
 }
@@ -560,7 +618,7 @@ fn main() {
     };
 
     let tray = TrayIcon::new(hwnd);
-    let mut ctrl = Box::new(AppController {
+    let ctrl = Box::new(RefCell::new(AppController {
         hwnd,
         settings,
         tray,
@@ -569,10 +627,11 @@ fn main() {
         finalizing: false,
         active_recording: None,
         registered_hotkeys: Vec::new(),
-    });
-    ctrl.register_hotkeys();
+        deferred_tasks: VecDeque::new(),
+    }));
+    ctrl.borrow_mut().register_hotkeys();
 
-    let ptr: *mut AppController = &mut *ctrl;
+    let ptr: *const RefCell<AppController> = &*ctrl;
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
         SetTimer(hwnd, TIMER_UPDATE_STARTUP, 4000, None);
@@ -583,10 +642,11 @@ fn main() {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            drain_deferred_tasks(&ctrl);
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
-    ctrl.unregister_all_hotkeys();
+    ctrl.borrow_mut().unregister_all_hotkeys();
 }
 
 unsafe extern "system" fn controller_wnd_proc(
@@ -595,80 +655,83 @@ unsafe extern "system" fn controller_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppController;
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<AppController>;
     if !ptr.is_null() {
-        let ctrl = &mut *ptr;
-        match msg {
-            WM_HOTKEY => {
-                if let Some(action) = HotkeyAction::from_id(wparam.0 as i32) {
-                    match action {
-                        HotkeyAction::CaptureRegion | HotkeyAction::CaptureRegionFallback => {
-                            ctrl.start_capture_overlay();
+        if msg == WM_DESTROY {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        // Safe non-aliasing borrow: if a modal overlay/settings window is currently pumping messages
+        // while AppController is borrowed on the stack, try_borrow_mut() cleanly skips re-entry (zero UB).
+        if let Ok(mut ctrl) = (*ptr).try_borrow_mut() {
+            match msg {
+                WM_HOTKEY => {
+                    if let Some(action) = HotkeyAction::from_id(wparam.0 as i32) {
+                        match action {
+                            HotkeyAction::CaptureRegion | HotkeyAction::CaptureRegionFallback => {
+                                ctrl.deferred_tasks.push_back(DeferredMainTask::StartCapture);
+                            }
+                            HotkeyAction::RecordFullscreen => {
+                                if ctrl.active_recording.is_none() {
+                                    ctrl.handle_menu_action(MENU_ACTION_RECORD_FULLSCREEN);
+                                }
+                            }
+                            HotkeyAction::PauseRecording => ctrl.toggle_pause_recording(),
+                            HotkeyAction::StopRecording => ctrl.stop_recording(),
                         }
-                        HotkeyAction::RecordFullscreen => {
-                            if ctrl.active_recording.is_none() {
-                                ctrl.handle_menu_action(MENU_ACTION_RECORD_FULLSCREEN);
+                    }
+                    return LRESULT(0);
+                }
+                WM_TRAY_CALLBACK => {
+                    let mouse_msg = (lparam.0 & 0xFFFF) as u32;
+                    if mouse_msg == WM_LBUTTONUP {
+                        ctrl.deferred_tasks.push_back(DeferredMainTask::StartCapture);
+                    } else if mouse_msg == WM_RBUTTONUP {
+                        show_tray_menu(hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                WM_MENU_ACTION => {
+                    ctrl.handle_menu_action(wparam.0);
+                    return LRESULT(0);
+                }
+                WM_REC_ACTION => {
+                    match wparam.0 {
+                        REC_ACTION_PAUSE_RESUME => ctrl.toggle_pause_recording(),
+                        REC_ACTION_STOP => ctrl.stop_recording(),
+                        REC_ACTION_CANCEL => ctrl.cancel_recording(),
+                        _ => {}
+                    }
+                    return LRESULT(0);
+                }
+                WM_TIMER => {
+                    if wparam.0 == TIMER_REC_TICK {
+                        if let Some(active) = &ctrl.active_recording {
+                            if let Some(bar) = &active.bar {
+                                bar.update(
+                                    active.recorder.elapsed().as_secs(),
+                                    active.recorder.is_paused(),
+                                );
                             }
                         }
-                        HotkeyAction::PauseRecording => ctrl.toggle_pause_recording(),
-                        HotkeyAction::StopRecording => ctrl.stop_recording(),
+                    } else if wparam.0 == TIMER_UPDATE_STARTUP {
+                        let _ = KillTimer(hwnd, TIMER_UPDATE_STARTUP);
+                        ctrl.trigger_background_update_check();
+                    } else if wparam.0 == TIMER_UPDATE_PERIODIC {
+                        ctrl.trigger_background_update_check();
                     }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_TRAY_CALLBACK => {
-                let mouse_msg = (lparam.0 & 0xFFFF) as u32;
-                if mouse_msg == WM_LBUTTONUP {
-                    ctrl.start_capture_overlay();
-                } else if mouse_msg == WM_RBUTTONUP {
-                    show_tray_menu(hwnd);
+                WM_FINALIZE_DONE => {
+                    ctrl.on_finalize_done();
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_MENU_ACTION => {
-                ctrl.handle_menu_action(wparam.0);
-                return LRESULT(0);
-            }
-            WM_REC_ACTION => {
-                match wparam.0 {
-                    REC_ACTION_PAUSE_RESUME => ctrl.toggle_pause_recording(),
-                    REC_ACTION_STOP => ctrl.stop_recording(),
-                    REC_ACTION_CANCEL => ctrl.cancel_recording(),
-                    _ => {}
+                WM_BG_UPDATE_FOUND => {
+                    ctrl.deferred_tasks.push_back(DeferredMainTask::HandleBgUpdate);
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
+                _ => {}
             }
-            WM_TIMER => {
-                if wparam.0 == TIMER_REC_TICK {
-                    if let Some(active) = &ctrl.active_recording {
-                        if let Some(bar) = &active.bar {
-                            bar.update(
-                                active.recorder.elapsed().as_secs(),
-                                active.recorder.is_paused(),
-                            );
-                        }
-                    }
-                } else if wparam.0 == TIMER_UPDATE_STARTUP {
-                    let _ = KillTimer(hwnd, TIMER_UPDATE_STARTUP);
-                    ctrl.trigger_background_update_check();
-                } else if wparam.0 == TIMER_UPDATE_PERIODIC {
-                    ctrl.trigger_background_update_check();
-                }
-                return LRESULT(0);
-            }
-            WM_FINALIZE_DONE => {
-                ctrl.on_finalize_done();
-                return LRESULT(0);
-            }
-            WM_BG_UPDATE_FOUND => {
-                ctrl.on_bg_update_found();
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                PostQuitMessage(0);
-                return LRESULT(0);
-            }
-            _ => {}
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)

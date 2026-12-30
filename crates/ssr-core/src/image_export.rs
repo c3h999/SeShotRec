@@ -151,6 +151,9 @@ pub fn render_annotated_region(
 }
 
 fn draw_polyline_aa(frame: &mut BgraFrame, pts: &[PointF], width: f64, color: RgbaColor) {
+    if pts.len() < 2 {
+        return;
+    }
     let radius = width * 0.5;
     let pad = (radius + 2.0).ceil() as i32;
     let mut min_x = f64::INFINITY;
@@ -168,23 +171,44 @@ fn draw_polyline_aa(frame: &mut BgraFrame, pts: &[PointF], width: f64, color: Rg
     let y0 = ((min_y.floor() as i32) - pad).clamp(0, frame.height as i32);
     let x1 = ((max_x.ceil() as i32) + pad).clamp(0, frame.width as i32);
     let y1 = ((max_y.ceil() as i32) + pad).clamp(0, frame.height as i32);
+    let bw = (x1 - x0).max(0) as usize;
+    let bh = (y1 - y0).max(0) as usize;
+    if bw == 0 || bh == 0 {
+        return;
+    }
 
-    // Evaluate minimum distance to any segment once per pixel (avoids alpha doubling at joins!)
-    for y in y0..y1 {
-        let py = y as f64 + 0.5;
-        for x in x0..x1 {
-            let px = x as f64 + 0.5;
-            let mut min_d2 = f64::INFINITY;
-            for seg in pts.windows(2) {
-                let d2 = dist_sq_point_segment(px, py, seg[0], seg[1]);
-                if d2 < min_d2 {
-                    min_d2 = d2;
+    // Rasterize each segment only over its tight AABB into a max-coverage mask:
+    // preserves exact join anti-aliasing without alpha doubling AND stays O(stroke_len * width).
+    let mut cov_mask = vec![0u8; bw * bh];
+    for seg in pts.windows(2) {
+        let sx0 = ((seg[0].x.min(seg[1].x).floor() as i32) - pad).clamp(x0, x1);
+        let sy0 = ((seg[0].y.min(seg[1].y).floor() as i32) - pad).clamp(y0, y1);
+        let sx1 = ((seg[0].x.max(seg[1].x).ceil() as i32) + pad).clamp(x0, x1);
+        let sy1 = ((seg[0].y.max(seg[1].y).ceil() as i32) + pad).clamp(y0, y1);
+
+        for y in sy0..sy1 {
+            let py = y as f64 + 0.5;
+            let row = (y - y0) as usize * bw;
+            for x in sx0..sx1 {
+                let px = x as f64 + 0.5;
+                let d = dist_sq_point_segment(px, py, seg[0], seg[1]).sqrt() - radius;
+                if d < 0.75 {
+                    let c = (((0.75 - d) / 1.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let idx = row + (x - x0) as usize;
+                    if c > cov_mask[idx] {
+                        cov_mask[idx] = c;
+                    }
                 }
             }
-            let d = min_d2.sqrt() - radius;
-            if d < 0.75 {
-                let cov = (0.75 - d) / 1.5;
-                frame.blend_pixel(x, y, color, cov);
+        }
+    }
+
+    for dy in 0..bh {
+        let row = dy * bw;
+        for dx in 0..bw {
+            let c = cov_mask[row + dx];
+            if c > 0 {
+                frame.blend_pixel(x0 + dx as i32, y0 + dy as i32, color, c as f64 / 255.0);
             }
         }
     }
@@ -379,16 +403,15 @@ pub fn save_frame_to_file(frame: &BgraFrame, path: &Path) -> Result<(), String> 
             dst[1] = src[1];
             dst[2] = src[0];
         }
+        let jw = u16::try_from(frame.width)
+            .map_err(|_| "Ширина изображения превышает предел JPEG (65535 px)".to_string())?;
+        let jh = u16::try_from(frame.height)
+            .map_err(|_| "Высота изображения превышает предел JPEG (65535 px)".to_string())?;
         let file = File::create(path).map_err(|e| e.to_string())?;
         let writer = BufWriter::new(file);
         let encoder = jpeg_encoder::Encoder::new(writer, 95);
         encoder
-            .encode(
-                &rgb,
-                frame.width as u16,
-                frame.height as u16,
-                jpeg_encoder::ColorType::Rgb,
-            )
+            .encode(&rgb, jw, jh, jpeg_encoder::ColorType::Rgb)
             .map_err(|e| e.to_string())?;
     } else {
         let png_bytes = encode_png_bytes(frame)?;

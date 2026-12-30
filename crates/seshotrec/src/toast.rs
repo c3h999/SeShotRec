@@ -194,14 +194,13 @@ fn ensure_toast_pacer(hwnd: HWND, st: &mut ToastState) {
     }
 }
 
-fn render_toast(hwnd: HWND, st: &mut ToastState, dt: f32) {
+fn render_toast(hwnd: HWND, st: &mut ToastState, dt: f32) -> bool {
     let hover_active = st.smooth.step(st.hovered, st.pressed, dt);
     let (eased, anim_busy) = if let Some(cs) = st.closing_start {
         let ct = (cs.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
         if ct >= 1.0 {
             st.pacer = None;
-            unsafe { let _ = DestroyWindow(hwnd); }
-            return;
+            return true;
         }
         (1.0 - ct * ct, true)
     } else {
@@ -329,6 +328,7 @@ fn render_toast(hwnd: HWND, st: &mut ToastState, dt: f32) {
             );
         }
     });
+    false
 }
 
 fn hit_test(st: &ToastState, x: f32, y: f32) -> Option<ToastHit> {
@@ -357,115 +357,131 @@ unsafe extern "system" fn toast_wnd_proc(
 ) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ToastState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_TOAST_VSYNC => {
-                let now = Instant::now();
-                let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
-                st.last_tick = now;
-                render_toast(hwnd, st, dt);
-                return LRESULT(0);
-            }
-            WM_TIMER => {
-                if wparam.0 == TIMER_AUTO_CLOSE && !st.mouse_inside && st.closing_start.is_none() {
-                    let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
-                    st.closing_start = Some(Instant::now());
+        if msg == WM_NCDESTROY {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(ptr));
+            return LRESULT(0);
+        }
+
+        let mut destroy_win = false;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_TOAST_VSYNC => {
+                    let now = Instant::now();
+                    let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+                    st.last_tick = now;
+                    destroy_win = render_toast(hwnd, st, dt);
+                    handled = Some(LRESULT(0));
+                }
+                WM_TIMER => {
+                    if wparam.0 == TIMER_AUTO_CLOSE
+                        && !st.mouse_inside
+                        && st.closing_start.is_none()
+                    {
+                        let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
+                        st.closing_start = Some(Instant::now());
+                        ensure_toast_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSEMOVE => {
+                    if !st.mouse_inside {
+                        st.mouse_inside = true;
+                        st.closing_start = None;
+                        let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let h = hit_test(st, x, y);
+                    if h != st.hovered {
+                        st.hovered = h;
+                        ensure_toast_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSELEAVE => {
+                    st.mouse_inside = false;
+                    st.hovered = None;
+                    st.pressed = None;
                     ensure_toast_pacer(hwnd, st);
+                    SetTimer(hwnd, TIMER_AUTO_CLOSE, 2800, None);
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                if !st.mouse_inside {
-                    st.mouse_inside = true;
-                    st.closing_start = None;
-                    let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                }
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let h = hit_test(st, x, y);
-                if h != st.hovered {
-                    st.hovered = h;
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    st.pressed = hit_test(st, x, y);
                     ensure_toast_pacer(hwnd, st);
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
-            }
-            WM_MOUSELEAVE => {
-                st.mouse_inside = false;
-                st.hovered = None;
-                st.pressed = None;
-                ensure_toast_pacer(hwnd, st);
-                SetTimer(hwnd, TIMER_AUTO_CLOSE, 2800, None);
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                st.pressed = hit_test(st, x, y);
-                ensure_toast_pacer(hwnd, st);
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let hit = hit_test(st, x, y);
-                if let (Some(p), Some(h)) = (st.pressed, hit) {
-                    if p == h {
-                        match h {
-                            ToastHit::Close => {
-                                st.closing_start = Some(Instant::now());
-                                ensure_toast_pacer(hwnd, st);
-                                return LRESULT(0);
-                            }
-                            ToastHit::Copy => {
-                                if let Some(path) = &st.file_path {
-                                    if copy_file_to_clipboard(path).is_ok() {
-                                        st.copied_feedback = true;
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let hit = hit_test(st, x, y);
+                    if let (Some(p), Some(h)) = (st.pressed.take(), hit) {
+                        if p == h {
+                            match h {
+                                ToastHit::Close => {
+                                    st.closing_start = Some(Instant::now());
+                                    ensure_toast_pacer(hwnd, st);
+                                }
+                                ToastHit::Copy => {
+                                    if let Some(path) = &st.file_path {
+                                        if copy_file_to_clipboard(path).is_ok() {
+                                            st.copied_feedback = true;
+                                        }
                                     }
+                                    ensure_toast_pacer(hwnd, st);
+                                }
+                                ToastHit::Folder => {
+                                    if let Some(path) = &st.file_path {
+                                        reveal_file_in_explorer(path);
+                                    }
+                                    destroy_win = true;
+                                }
+                                ToastHit::Open => {
+                                    if let Some(path) = &st.file_path {
+                                        open_path_in_shell(path);
+                                    }
+                                    destroy_win = true;
                                 }
                             }
-                            ToastHit::Folder => {
-                                if let Some(path) = &st.file_path {
-                                    reveal_file_in_explorer(path);
-                                }
-                                let _ = DestroyWindow(hwnd);
-                                return LRESULT(0);
-                            }
-                            ToastHit::Open => {
-                                if let Some(path) = &st.file_path {
-                                    open_path_in_shell(path);
-                                }
-                                let _ = DestroyWindow(hwnd);
-                                return LRESULT(0);
-                            }
+                        } else {
+                            ensure_toast_pacer(hwnd, st);
                         }
+                    } else {
+                        ensure_toast_pacer(hwnd, st);
                     }
+                    handled = Some(LRESULT(0));
                 }
-                st.pressed = None;
-                ensure_toast_pacer(hwnd, st);
-                return LRESULT(0);
+                WM_DESTROY => {
+                    st.pacer = None;
+                    let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
+                    ACTIVE_TOAST.with(|c| {
+                        if *c.borrow() == Some(hwnd) {
+                            *c.borrow_mut() = None;
+                        }
+                    });
+                }
+                _ => {}
             }
-            WM_DESTROY => {
-                st.pacer = None;
-                let _ = KillTimer(hwnd, TIMER_AUTO_CLOSE);
-                ACTIVE_TOAST.with(|c| {
-                    if *c.borrow() == Some(hwnd) {
-                        *c.borrow_mut() = None;
-                    }
-                });
-            }
-            WM_NCDESTROY => {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr));
-                return LRESULT(0);
-            }
-            _ => {}
+        }
+
+        if destroy_win {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)

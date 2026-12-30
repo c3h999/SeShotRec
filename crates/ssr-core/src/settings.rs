@@ -14,29 +14,19 @@ use windows::Win32::System::Registry::{
 pub const RUN_REGISTRY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const APP_REGISTRY_NAME: &str = "SeShotRec";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoQualityPreset {
+    #[default]
     High,
     Medium,
     Compact,
 }
 
-impl Default for VideoQualityPreset {
-    fn default() -> Self {
-        Self::High
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EncoderPreference {
+    #[default]
     Auto,
     CpuX264,
-}
-
-impl Default for EncoderPreference {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 fn default_image_format() -> String {

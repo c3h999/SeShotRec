@@ -188,7 +188,15 @@ pub fn perform_uninstall(remove_user_settings: bool) {
 }
 
 fn schedule_delayed_directory_delete(folder_path: &str) {
-    let _ = Command::new("powershell.exe")
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let ps_exe = sys_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let _ = Command::new(ps_exe)
         .env("SESHOTREC_UNINSTALL_DIR", folder_path)
         .args([
             "-NoProfile",

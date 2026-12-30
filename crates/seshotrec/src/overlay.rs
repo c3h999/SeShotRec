@@ -155,6 +155,7 @@ struct OverlayState {
     last_mouse: (f32, f32),
 
     closed: bool,
+    pending_destroy: bool,
     outcome: Option<OverlayOutcome>,
 }
 
@@ -268,6 +269,7 @@ where
         dirty: true,
         last_mouse: (0.0, 0.0),
         closed: false,
+        pending_destroy: false,
         outcome: None,
     });
 
@@ -349,42 +351,37 @@ impl OverlayState {
         self.recompute_layout();
     }
 
-    fn finish(&mut self, hwnd: HWND, outcome: OverlayOutcome) {
+    fn finish(&mut self, outcome: OverlayOutcome) {
         self.outcome = Some(outcome);
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+        self.pending_destroy = true;
     }
 
-    fn finish_copy(&mut self, hwnd: HWND) {
+    fn finish_copy(&mut self) {
         if !self.has_selection || self.selection.w < 2.0 || self.selection.h < 2.0 {
             return;
         }
         let image = self.export_annotated();
-        self.finish(hwnd, OverlayOutcome::Copy { image });
+        self.finish(OverlayOutcome::Copy { image });
     }
 
-    fn finish_save(&mut self, hwnd: HWND, quick_save: bool) {
+    fn finish_save(&mut self, quick_save: bool) {
         if !self.has_selection || self.selection.w < 2.0 || self.selection.h < 2.0 {
             return;
         }
         let image = self.export_annotated();
-        self.finish(hwnd, OverlayOutcome::Save { image, quick_save });
+        self.finish(OverlayOutcome::Save { image, quick_save });
     }
 
-    fn finish_record(&mut self, hwnd: HWND) {
+    fn finish_record(&mut self) {
         if !self.has_selection || self.selection.w < 2.0 || self.selection.h < 2.0 {
             return;
         }
         let region_px = self.selection_to_px().to_even_video_region(self.virtual_bounds);
-        self.finish(
-            hwnd,
-            OverlayOutcome::StartRecording {
-                region_px,
-                record_system_audio: self.record_system_audio,
-                record_microphone: self.record_microphone,
-            },
-        );
+        self.finish(OverlayOutcome::StartRecording {
+            region_px,
+            record_system_audio: self.record_system_audio,
+            record_microphone: self.record_microphone,
+        });
     }
 
     fn clear_panel_layout(&mut self) {
@@ -622,7 +619,7 @@ impl OverlayState {
         }
     }
 
-    fn handle_ui_click(&mut self, hwnd: HWND, hit: UiHit) {
+    fn handle_ui_click(&mut self, hit: UiHit) {
         match hit {
             UiHit::Tool(t) => {
                 self.active_tool = t;
@@ -669,10 +666,10 @@ impl OverlayState {
                 self.recompute_layout();
             }
             UiHit::Fullscreen => self.select_fullscreen(),
-            UiHit::Save => self.finish_save(hwnd, false),
-            UiHit::Copy => self.finish_copy(hwnd),
-            UiHit::Record => self.finish_record(hwnd),
-            UiHit::Close => self.finish(hwnd, OverlayOutcome::Cancelled),
+            UiHit::Save => self.finish_save(false),
+            UiHit::Copy => self.finish_copy(),
+            UiHit::Record => self.finish_record(),
+            UiHit::Close => self.finish(OverlayOutcome::Cancelled),
         }
     }
 
@@ -1241,266 +1238,342 @@ unsafe extern "system" fn overlay_wnd_proc(
 ) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_PAINT => {
-                st.render();
-                let _ = ValidateRect(hwnd, None);
-                return LRESULT(0);
-            }
-            WM_SETCURSOR => {
-                st.update_cursor();
-                return LRESULT(1);
-            }
-            WM_KEYDOWN => {
-                let vk = wparam.0 as u16;
-                let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-                if vk == VK_ESCAPE.0 {
-                    st.finish(hwnd, OverlayOutcome::Cancelled);
-                    return LRESULT(0);
-                } else if ctrl && vk == b'A' as u16 {
-                    st.select_fullscreen();
-                    st.needs_anim = true;
-                    st.dirty = true;
-                    return LRESULT(0);
-                } else if (ctrl && vk == b'C' as u16) || vk == VK_RETURN.0 {
-                    st.finish_copy(hwnd);
-                    return LRESULT(0);
-                } else if ctrl && vk == b'S' as u16 {
-                    let quick = if shift { false } else { st.quick_save_on_ctrl_s };
-                    st.finish_save(hwnd, quick);
-                    return LRESULT(0);
-                } else if ctrl && vk == b'Z' as u16 {
-                    st.history.undo();
-                    st.dirty = true;
-                    return LRESULT(0);
-                } else if ctrl && vk == b'Y' as u16 {
-                    st.history.redo();
-                    st.dirty = true;
-                    return LRESULT(0);
-                } else if !ctrl && st.has_selection {
-                    let tool_opt = match vk {
-                        x if x == b'V' as u16 => Some(AnnotationTool::Select),
-                        x if x == b'P' as u16 => Some(AnnotationTool::Pen),
-                        x if x == b'L' as u16 => Some(AnnotationTool::Line),
-                        x if x == b'A' as u16 => Some(AnnotationTool::Arrow),
-                        x if x == b'B' as u16 => Some(AnnotationTool::Blur),
-                        _ => None,
-                    };
-                    if let Some(t) = tool_opt {
-                        st.active_tool = t;
+        let mut set_capture = false;
+        let mut release_capture = false;
+        let mut destroy_win = false;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_ERASEBKGND => handled = Some(LRESULT(1)),
+                WM_PAINT => {
+                    st.render();
+                    let _ = ValidateRect(hwnd, None);
+                    handled = Some(LRESULT(0));
+                }
+                WM_SETCURSOR => {
+                    st.update_cursor();
+                    handled = Some(LRESULT(1));
+                }
+                WM_KEYDOWN => {
+                    let vk = wparam.0 as u16;
+                    let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                    let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                    if vk == VK_ESCAPE.0 {
+                        st.finish(OverlayOutcome::Cancelled);
+                        handled = Some(LRESULT(0));
+                    } else if ctrl && vk == b'A' as u16 {
+                        st.select_fullscreen();
+                        st.needs_anim = true;
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
+                    } else if (ctrl && vk == b'C' as u16) || vk == VK_RETURN.0 {
+                        st.finish_copy();
+                        handled = Some(LRESULT(0));
+                    } else if ctrl && vk == b'S' as u16 {
+                        let quick = if shift { false } else { st.quick_save_on_ctrl_s };
+                        st.finish_save(quick);
+                        handled = Some(LRESULT(0));
+                    } else if ctrl && vk == b'Z' as u16 {
+                        st.history.undo();
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
+                    } else if ctrl && vk == b'Y' as u16 {
+                        st.history.redo();
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
+                    } else if !ctrl && st.has_selection {
+                        let tool_opt = match vk {
+                            x if x == b'V' as u16 => Some(AnnotationTool::Select),
+                            x if x == b'P' as u16 => Some(AnnotationTool::Pen),
+                            x if x == b'L' as u16 => Some(AnnotationTool::Line),
+                            x if x == b'A' as u16 => Some(AnnotationTool::Arrow),
+                            x if x == b'B' as u16 => Some(AnnotationTool::Blur),
+                            _ => None,
+                        };
+                        if let Some(t) = tool_opt {
+                            st.active_tool = t;
+                            st.color_popover_open = false;
+                            st.recompute_layout();
+                            st.needs_anim = true;
+                            st.dirty = true;
+                            handled = Some(LRESULT(0));
+                        }
+                    } else if vk == VK_DELETE.0 {
+                        st.has_selection = false;
+                        st.history.clear();
                         st.color_popover_open = false;
                         st.recompute_layout();
                         st.needs_anim = true;
                         st.dirty = true;
-                        return LRESULT(0);
+                        handled = Some(LRESULT(0));
+                    }
+                    if handled.is_none() && vk == VK_DELETE.0 {
+                        st.has_selection = false;
+                        st.history.clear();
+                        st.color_popover_open = false;
+                        st.recompute_layout();
+                        st.needs_anim = true;
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
                     }
                 }
-                if vk == VK_DELETE.0 {
-                    st.has_selection = false;
-                    st.history.clear();
-                    st.color_popover_open = false;
-                    st.recompute_layout();
-                    st.needs_anim = true;
-                    st.dirty = true;
-                    return LRESULT(0);
+                WM_RBUTTONUP => {
+                    if st.color_popover_open {
+                        st.color_popover_open = false;
+                        st.recompute_layout();
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    } else {
+                        st.finish(OverlayOutcome::Cancelled);
+                    }
+                    handled = Some(LRESULT(0));
                 }
-            }
-            WM_RBUTTONUP => {
-                if st.color_popover_open {
-                    st.color_popover_open = false;
-                    st.recompute_layout();
-                    st.needs_anim = true;
-                    st.dirty = true;
-                } else {
-                    st.finish(hwnd, OverlayOutcome::Cancelled);
-                }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                st.last_mouse = (x, y);
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    st.last_mouse = (x, y);
 
-                if let Some(hit) = st.hit_test_ui(x, y) {
-                    st.pressed = Some(hit);
-                    st.needs_anim = true;
-                    st.dirty = true;
-                    return LRESULT(0);
-                }
-                if st.is_point_on_any_panel(x, y) {
-                    return LRESULT(0);
-                }
-                if st.color_popover_open {
-                    st.color_popover_open = false;
-                    st.recompute_layout();
-                    st.needs_anim = true;
-                }
-
-                SetCapture(hwnd);
-                st.drag_anchor = (x, y);
-                st.drag_start_sel = st.selection;
-
-                let resize_hit = st.hit_test_resize(x, y);
-                if resize_hit != DragMode::None {
-                    st.drag_mode = resize_hit;
-                } else if st.has_selection
-                    && st.active_tool != AnnotationTool::Select
-                    && st.selection.contains(x, y)
-                {
-                    st.drag_mode = DragMode::Drawing;
-                    st.active_item = Some(AnnotationItem::new(
-                        st.active_tool,
-                        st.active_color,
-                        st.active_thickness,
-                        PointF::new(x as f64, y as f64),
-                    ));
-                } else {
-                    st.has_selection = true;
-                    st.history.clear();
-                    st.selection = UiRect::new(x, y, 0.0, 0.0);
-                    st.drag_mode = DragMode::Creating;
-                    st.toolbar_t = 0.0;
-                    st.clear_panel_layout();
-                }
-                st.needs_anim = true;
-                st.dirty = true;
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi).clamp(0.0, st.width_dip);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi).clamp(0.0, st.height_dip);
-                st.last_mouse = (x, y);
-
-                match st.drag_mode {
-                    DragMode::None => {
-                        let new_hov = st.hit_test_ui(x, y);
-                        if new_hov != st.hovered {
-                            st.hovered = new_hov;
+                    if let Some(hit) = st.hit_test_ui(x, y) {
+                        st.pressed = Some(hit);
+                        st.needs_anim = true;
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
+                    } else if st.is_point_on_any_panel(x, y) {
+                        handled = Some(LRESULT(0));
+                    } else {
+                        if st.color_popover_open {
+                            st.color_popover_open = false;
+                            st.recompute_layout();
                             st.needs_anim = true;
+                        }
+
+                        set_capture = true;
+                        st.drag_anchor = (x, y);
+                        st.drag_start_sel = st.selection;
+
+                        let resize_hit = st.hit_test_resize(x, y);
+                        if resize_hit != DragMode::None {
+                            st.drag_mode = resize_hit;
+                        } else if st.has_selection
+                            && st.active_tool != AnnotationTool::Select
+                            && st.selection.contains(x, y)
+                        {
+                            st.drag_mode = DragMode::Drawing;
+                            st.active_item = Some(AnnotationItem::new(
+                                st.active_tool,
+                                st.active_color,
+                                st.active_thickness,
+                                PointF::new(x as f64, y as f64),
+                            ));
+                        } else {
+                            st.has_selection = true;
+                            st.history.clear();
+                            st.selection = UiRect::new(x, y, 0.0, 0.0);
+                            st.drag_mode = DragMode::Creating;
+                            st.toolbar_t = 0.0;
+                            st.clear_panel_layout();
+                        }
+                        st.needs_anim = true;
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
+                    }
+                }
+                WM_MOUSEMOVE => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi)
+                        .clamp(0.0, st.width_dip);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi)
+                        .clamp(0.0, st.height_dip);
+                    st.last_mouse = (x, y);
+
+                    match st.drag_mode {
+                        DragMode::None => {
+                            let new_hov = st.hit_test_ui(x, y);
+                            if new_hov != st.hovered {
+                                st.hovered = new_hov;
+                                st.needs_anim = true;
+                                st.dirty = true;
+                            }
+                            st.update_cursor();
+                        }
+                        DragMode::Creating => {
+                            let (ax, ay) = st.drag_anchor;
+                            st.selection =
+                                UiRect::new(ax.min(x), ay.min(y), (x - ax).abs(), (y - ay).abs());
                             st.dirty = true;
                         }
-                        st.update_cursor();
-                    }
-                    DragMode::Creating => {
-                        let (ax, ay) = st.drag_anchor;
-                        st.selection = UiRect::new(ax.min(x), ay.min(y), (x - ax).abs(), (y - ay).abs());
-                        st.dirty = true;
-                    }
-                    DragMode::Moving => {
-                        let dx = x - st.drag_anchor.0;
-                        let dy = y - st.drag_anchor.1;
-                        let s = st.drag_start_sel;
-                        let nx = (s.x + dx).clamp(0.0, (st.width_dip - s.w).max(0.0));
-                        let ny = (s.y + dy).clamp(0.0, (st.height_dip - s.h).max(0.0));
-                        st.selection = UiRect::new(nx, ny, s.w, s.h);
-                        st.recompute_layout();
-                        st.dirty = true;
-                    }
-                    DragMode::Drawing => {
-                        if let Some(item) = &mut st.active_item {
-                            let cx = x.clamp(st.selection.x, st.selection.right()) as f64;
-                            let cy = y.clamp(st.selection.y, st.selection.bottom()) as f64;
-                            let pt = PointF::new(cx, cy);
-                            item.end = pt;
-                            if item.tool == AnnotationTool::Pen {
-                                if let Some(last) = item.points.last() {
-                                    if (last.x - cx).hypot(last.y - cy) >= 1.5 {
-                                        item.points.push(pt);
+                        DragMode::Moving => {
+                            let dx = x - st.drag_anchor.0;
+                            let dy = y - st.drag_anchor.1;
+                            let s = st.drag_start_sel;
+                            let nx = (s.x + dx).clamp(0.0, (st.width_dip - s.w).max(0.0));
+                            let ny = (s.y + dy).clamp(0.0, (st.height_dip - s.h).max(0.0));
+                            st.selection = UiRect::new(nx, ny, s.w, s.h);
+                            st.recompute_layout();
+                            st.dirty = true;
+                        }
+                        DragMode::Drawing => {
+                            if let Some(item) = &mut st.active_item {
+                                let cx = x.clamp(st.selection.x, st.selection.right()) as f64;
+                                let cy = y.clamp(st.selection.y, st.selection.bottom()) as f64;
+                                let pt = PointF::new(cx, cy);
+                                item.end = pt;
+                                if item.tool == AnnotationTool::Pen {
+                                    if let Some(last) = item.points.last() {
+                                        if (last.x - cx).hypot(last.y - cy) >= 1.5 {
+                                            item.points.push(pt);
+                                        }
                                     }
                                 }
+                                st.dirty = true;
                             }
+                        }
+                        mode => {
+                            let s = st.drag_start_sel;
+                            let (mut l, mut t, mut r, mut b) =
+                                (s.x, s.y, s.right(), s.bottom());
+                            const MIN_SZ: f32 = 16.0;
+                            match mode {
+                                DragMode::ResizeNW => {
+                                    l = x.min(r - MIN_SZ);
+                                    t = y.min(b - MIN_SZ);
+                                }
+                                DragMode::ResizeN => t = y.min(b - MIN_SZ),
+                                DragMode::ResizeNE => {
+                                    r = x.max(l + MIN_SZ);
+                                    t = y.min(b - MIN_SZ);
+                                }
+                                DragMode::ResizeE => r = x.max(l + MIN_SZ),
+                                DragMode::ResizeSE => {
+                                    r = x.max(l + MIN_SZ);
+                                    b = y.max(t + MIN_SZ);
+                                }
+                                DragMode::ResizeS => b = y.max(t + MIN_SZ),
+                                DragMode::ResizeSW => {
+                                    l = x.min(r - MIN_SZ);
+                                    b = y.max(t + MIN_SZ);
+                                }
+                                DragMode::ResizeW => l = x.min(r - MIN_SZ),
+                                _ => {}
+                            }
+                            st.selection =
+                                UiRect::new(l, t, (r - l).max(MIN_SZ), (b - t).max(MIN_SZ));
+                            st.recompute_layout();
                             st.dirty = true;
                         }
                     }
-                    mode => {
-                        let s = st.drag_start_sel;
-                        let (mut l, mut t, mut r, mut b) = (s.x, s.y, s.right(), s.bottom());
-                        const MIN_SZ: f32 = 16.0;
-                        match mode {
-                            DragMode::ResizeNW => { l = x.min(r - MIN_SZ); t = y.min(b - MIN_SZ); }
-                            DragMode::ResizeN => t = y.min(b - MIN_SZ),
-                            DragMode::ResizeNE => { r = x.max(l + MIN_SZ); t = y.min(b - MIN_SZ); }
-                            DragMode::ResizeE => r = x.max(l + MIN_SZ),
-                            DragMode::ResizeSE => { r = x.max(l + MIN_SZ); b = y.max(t + MIN_SZ); }
-                            DragMode::ResizeS => b = y.max(t + MIN_SZ),
-                            DragMode::ResizeSW => { l = x.min(r - MIN_SZ); b = y.max(t + MIN_SZ); }
-                            DragMode::ResizeW => l = x.min(r - MIN_SZ),
-                            _ => {}
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+
+                    if let Some(pressed) = st.pressed.take() {
+                        if st.hit_test_ui(x, y) == Some(pressed) {
+                            st.handle_ui_click(pressed);
                         }
-                        st.selection = UiRect::new(l, t, (r - l).max(MIN_SZ), (b - t).max(MIN_SZ));
-                        st.recompute_layout();
+                        st.needs_anim = true;
                         st.dirty = true;
-                    }
-                }
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                        handled = Some(LRESULT(0));
+                    } else if st.drag_mode != DragMode::None {
+                        // IMPORTANT: Commit state BEFORE releasing capture!
+                        // ReleaseCapture() synchronously dispatches WM_CAPTURECHANGED.
+                        let finished = st.drag_mode;
+                        st.drag_mode = DragMode::None;
+                        release_capture = true;
 
-                if let Some(pressed) = st.pressed.take() {
-                    if st.hit_test_ui(x, y) == Some(pressed) {
-                        st.handle_ui_click(hwnd, pressed);
-                    }
-                    st.needs_anim = true;
-                    st.dirty = true;
-                    return LRESULT(0);
-                }
-
-                if st.drag_mode != DragMode::None {
-                    let _ = ReleaseCapture();
-                    let finished = st.drag_mode;
-                    st.drag_mode = DragMode::None;
-
-                    if finished == DragMode::Creating {
-                        if st.selection.w < 8.0 || st.selection.h < 8.0 {
-                            st.has_selection = false;
-                        }
-                        st.recompute_layout();
-                    } else if finished == DragMode::Drawing {
-                        if let Some(item) = st.active_item.take() {
-                            let b = item.bounds();
-                            let valid = if item.tool == AnnotationTool::Pen {
-                                item.points.len() >= 2
-                            } else {
-                                b.width >= 2.0 || b.height >= 2.0
-                            };
-                            if valid {
-                                st.history.add(item);
+                        if finished == DragMode::Creating {
+                            if st.selection.w < 8.0 || st.selection.h < 8.0 {
+                                st.has_selection = false;
+                            }
+                            st.recompute_layout();
+                        } else if finished == DragMode::Drawing {
+                            if let Some(mut item) = st.active_item.take() {
+                                commit_drawn_annotation(&mut item, st.selection, x, y, &mut st.history);
                             }
                         }
+                        st.needs_anim = true;
+                        st.dirty = true;
+                        handled = Some(LRESULT(0));
+                    } else {
+                        handled = Some(LRESULT(0));
                     }
-                    st.needs_anim = true;
-                    st.dirty = true;
                 }
-                return LRESULT(0);
-            }
-            WM_CAPTURECHANGED => {
-                if st.drag_mode != DragMode::None || st.pressed.is_some() {
-                    if st.drag_mode == DragMode::Creating && (st.selection.w < 8.0 || st.selection.h < 8.0) {
-                        st.has_selection = false;
+                WM_CAPTURECHANGED => {
+                    if st.drag_mode != DragMode::None || st.pressed.is_some() {
+                        if st.drag_mode == DragMode::Creating
+                            && (st.selection.w < 8.0 || st.selection.h < 8.0)
+                        {
+                            st.has_selection = false;
+                        }
+                        st.drag_mode = DragMode::None;
+                        st.active_item = None;
+                        st.pressed = None;
+                        st.recompute_layout();
+                        st.needs_anim = true;
+                        st.dirty = true;
                     }
-                    st.drag_mode = DragMode::None;
-                    st.active_item = None;
-                    st.pressed = None;
-                    st.recompute_layout();
-                    st.needs_anim = true;
-                    st.dirty = true;
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
+                WM_DESTROY => {
+                    st.closed = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_NCDESTROY => handled = Some(LRESULT(0)),
+                _ => {}
             }
-            WM_DESTROY => {
-                st.closed = true;
-                return LRESULT(0);
+            if st.pending_destroy {
+                st.pending_destroy = false;
+                destroy_win = true;
             }
-            WM_NCDESTROY => return LRESULT(0),
-            _ => {}
+        }
+
+        // Perform Win32 calls that synchronously re-enter wnd_proc ONLY after `&mut OverlayState` is dropped!
+        if set_capture {
+            SetCapture(hwnd);
+        }
+        if release_capture {
+            let _ = ReleaseCapture();
+        }
+        if destroy_win {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn commit_drawn_annotation(
+    item: &mut AnnotationItem,
+    selection: UiRect,
+    up_x: f32,
+    up_y: f32,
+    history: &mut AnnotationHistory,
+) -> bool {
+    let cx = up_x.clamp(selection.x, selection.right()) as f64;
+    let cy = up_y.clamp(selection.y, selection.bottom()) as f64;
+    let pt = PointF::new(cx, cy);
+    item.end = pt;
+    if item.tool == AnnotationTool::Pen {
+        if let Some(last) = item.points.last() {
+            if (last.x - cx).hypot(last.y - cy) >= 0.5 {
+                item.points.push(pt);
+            }
+        }
+    }
+    let b = item.bounds();
+    let valid = if item.tool == AnnotationTool::Pen {
+        item.points.len() >= 2
+    } else {
+        b.width >= 2.0 || b.height >= 2.0
+    };
+    if valid {
+        history.add(item.clone());
+    }
+    valid
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1714,5 +1787,27 @@ mod tests {
         assert_no_overlap(UiRect::new(1200.0, 920.0, 720.0, 160.0), 1920.0, 1080.0);
         // Centered standard selection
         assert_no_overlap(UiRect::new(300.0, 200.0, 800.0, 500.0), 1920.0, 1080.0);
+    }
+
+    #[test]
+    fn all_drawing_tools_commit_on_mouse_up() {
+        let sel = UiRect::new(100.0, 100.0, 500.0, 400.0);
+        let col = RgbaColor::rgb(224, 90, 104);
+        let mut history = AnnotationHistory::default();
+
+        for tool in [
+            AnnotationTool::Pen,
+            AnnotationTool::Line,
+            AnnotationTool::Arrow,
+            AnnotationTool::Blur,
+        ] {
+            let mut item = AnnotationItem::new(tool, col, 4.0, PointF::new(120.0, 130.0));
+            assert!(
+                commit_drawn_annotation(&mut item, sel, 260.0, 240.0, &mut history),
+                "tool {:?} failed to commit",
+                tool
+            );
+        }
+        assert_eq!(history.items().len(), 4);
     }
 }

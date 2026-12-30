@@ -482,116 +482,138 @@ unsafe extern "system" fn bar_wnd_proc(
 ) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BarState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_BAR_VSYNC => {
-                let now = Instant::now();
-                let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
-                st.last_tick = now;
-                render_bar(hwnd, st, None, dt);
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                if st.dragging {
-                    let mut pt = POINT::default();
-                    let _ = GetCursorPos(&mut pt);
-                    let _ = SetWindowPos(
-                        hwnd, None,
-                        pt.x - st.drag_offset.x, pt.y - st.drag_offset.y,
-                        0, 0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    return LRESULT(0);
+        if msg == WM_NCDESTROY {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(ptr));
+            return LRESULT(0);
+        }
+
+        let mut set_capture = false;
+        let mut release_capture = false;
+        let mut move_to: Option<(i32, i32)> = None;
+        let mut post_action: Option<(HWND, usize)> = None;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_BAR_VSYNC => {
+                    let now = Instant::now();
+                    let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+                    st.last_tick = now;
+                    render_bar(hwnd, st, None, dt);
+                    handled = Some(LRESULT(0));
                 }
-                if !st.tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                    st.tracking_mouse = true;
-                }
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let h = bar_hit_test(st, x, y);
-                if h != st.hovered {
-                    st.hovered = h;
-                    ensure_bar_pacer(hwnd, st);
-                }
-                return LRESULT(0);
-            }
-            WM_MOUSELEAVE => {
-                st.tracking_mouse = false;
-                if st.hovered.is_some() || st.pressed.is_some() {
-                    st.hovered = None;
-                    st.pressed = None;
-                    ensure_bar_pacer(hwnd, st);
-                }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                if let Some(h) = bar_hit_test(st, x, y) {
-                    st.pressed = Some(h);
-                    ensure_bar_pacer(hwnd, st);
-                } else if st.panel_rect.contains(x, y) {
-                    let mut cur = POINT::default();
-                    let mut rc = RECT::default();
-                    let _ = GetCursorPos(&mut cur);
-                    let _ = GetWindowRect(hwnd, &mut rc);
-                    st.dragging = true;
-                    st.drag_offset = POINT {
-                        x: cur.x - rc.left,
-                        y: cur.y - rc.top,
-                    };
-                    SetCapture(hwnd);
-                }
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                if st.dragging {
-                    st.dragging = false;
-                    let _ = ReleaseCapture();
-                    return LRESULT(0);
-                }
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let hit = bar_hit_test(st, x, y);
-                if let (Some(p), Some(h)) = (st.pressed.take(), hit) {
-                    if p == h {
-                        let action = match h {
-                            BarHit::PauseResume => REC_ACTION_PAUSE_RESUME,
-                            BarHit::Stop => REC_ACTION_STOP,
-                            BarHit::Cancel => REC_ACTION_CANCEL,
-                        };
-                        let _ = PostMessageW(st.owner_hwnd, WM_REC_ACTION, WPARAM(action), LPARAM(0));
+                WM_MOUSEMOVE => {
+                    if st.dragging {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        move_to = Some((pt.x - st.drag_offset.x, pt.y - st.drag_offset.y));
+                        handled = Some(LRESULT(0));
+                    } else {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
+                        let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                        let y =
+                            px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                        let h = bar_hit_test(st, x, y);
+                        if h != st.hovered {
+                            st.hovered = h;
+                            ensure_bar_pacer(hwnd, st);
+                        }
+                        handled = Some(LRESULT(0));
                     }
                 }
-                ensure_bar_pacer(hwnd, st);
-                return LRESULT(0);
-            }
-            WM_SETCURSOR => {
-                let id = if st.hovered.is_some() { IDC_HAND } else { IDC_SIZEALL };
-                if let Ok(cur) = LoadCursorW(None, id) {
-                    SetCursor(cur);
+                WM_MOUSELEAVE => {
+                    st.tracking_mouse = false;
+                    if st.hovered.is_some() || st.pressed.is_some() {
+                        st.hovered = None;
+                        st.pressed = None;
+                        ensure_bar_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(1);
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    if let Some(h) = bar_hit_test(st, x, y) {
+                        st.pressed = Some(h);
+                        ensure_bar_pacer(hwnd, st);
+                    } else if st.panel_rect.contains(x, y) {
+                        let mut cur = POINT::default();
+                        let mut rc = RECT::default();
+                        let _ = GetCursorPos(&mut cur);
+                        let _ = GetWindowRect(hwnd, &mut rc);
+                        st.dragging = true;
+                        st.drag_offset = POINT {
+                            x: cur.x - rc.left,
+                            y: cur.y - rc.top,
+                        };
+                        set_capture = true;
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONUP => {
+                    if st.dragging {
+                        st.dragging = false;
+                        release_capture = true;
+                    } else {
+                        let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                        let y =
+                            px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                        let hit = bar_hit_test(st, x, y);
+                        if let (Some(p), Some(h)) = (st.pressed.take(), hit) {
+                            if p == h {
+                                let action = match h {
+                                    BarHit::PauseResume => REC_ACTION_PAUSE_RESUME,
+                                    BarHit::Stop => REC_ACTION_STOP,
+                                    BarHit::Cancel => REC_ACTION_CANCEL,
+                                };
+                                post_action = Some((st.owner_hwnd, action));
+                            }
+                        }
+                        ensure_bar_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_SETCURSOR => {
+                    let id = if st.hovered.is_some() { IDC_HAND } else { IDC_SIZEALL };
+                    if let Ok(cur) = LoadCursorW(None, id) {
+                        SetCursor(cur);
+                    }
+                    handled = Some(LRESULT(1));
+                }
+                WM_CAPTURECHANGED => {
+                    st.dragging = false;
+                    st.pressed = None;
+                    handled = Some(LRESULT(0));
+                }
+                _ => {}
             }
-            WM_CAPTURECHANGED => {
-                st.dragging = false;
-                st.pressed = None;
-                return LRESULT(0);
-            }
-            WM_NCDESTROY => {
-                st.pacer = None;
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr));
-                return LRESULT(0);
-            }
-            _ => {}
+        }
+
+        if let Some((nx, ny)) = move_to {
+            let _ = SetWindowPos(hwnd, None, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if set_capture {
+            SetCapture(hwnd);
+        }
+        if release_capture {
+            let _ = ReleaseCapture();
+        }
+        if let Some((owner, action)) = post_action {
+            let _ = PostMessageW(owner, WM_REC_ACTION, WPARAM(action), LPARAM(0));
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)

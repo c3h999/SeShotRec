@@ -245,6 +245,9 @@ pub fn capture_virtual_screen() -> Result<(CaptureRegion, BgraFrame), String> {
 }
 
 pub fn open_path_in_shell(path: &Path) {
+    if !path.exists() {
+        return;
+    }
     let verb = to_wide_null("open");
     let target = to_wide_null(&path.to_string_lossy());
     unsafe {
@@ -260,8 +263,20 @@ pub fn open_path_in_shell(path: &Path) {
 }
 
 pub fn reveal_file_in_explorer(path: &Path) {
-    let arg = format!("/select,\"{}\"", path.to_string_lossy());
-    let _ = Command::new("explorer.exe")
+    if !path.exists() {
+        return;
+    }
+    let clean: String = path
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\0'))
+        .collect();
+    let explorer = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe");
+    let arg = format!("/select,\"{clean}\"");
+    let _ = Command::new(explorer)
         .raw_arg(arg)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();

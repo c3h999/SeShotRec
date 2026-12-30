@@ -185,8 +185,13 @@ where
 }
 
 fn stop_running_seshotrec() {
+    let taskkill = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("taskkill.exe");
     for proc_name in ["SeShotRec.exe", "seshotrec.exe"] {
-        let _ = Command::new("taskkill")
+        let _ = Command::new(&taskkill)
             .args(["/F", "/IM", proc_name])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -206,7 +211,7 @@ fn deploy_payload(dest_exe: &Path) -> Result<(), String> {
             .map_err(|e| format!("Не удалось записать SeShotRec.exe (возможно, файл занят): {e}"))?;
         std::io::copy(&mut decoder, &mut out)
             .map_err(|e| format!("Ошибка распаковки SeShotRec.exe: {e}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(has_embedded_payload))]

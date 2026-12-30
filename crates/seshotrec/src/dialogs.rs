@@ -221,70 +221,80 @@ impl UninstState {
 unsafe extern "system" fn uninst_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut UninstState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_PAINT => {
-                st.render();
-                let _ = ValidateRect(hwnd, None);
-                return LRESULT(0);
-            }
-            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-                let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                let h = st.hit(x, y);
-                if h != st.hovered {
-                    st.hovered = h;
+        let mut destroy_win = false;
+        let mut handled: Option<LRESULT> = None;
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_ERASEBKGND => handled = Some(LRESULT(1)),
+                WM_PAINT => {
+                    st.render();
+                    let _ = ValidateRect(hwnd, None);
+                    handled = Some(LRESULT(0));
+                }
+                WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSEMOVE => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    let h = st.hit(x, y);
+                    if h != st.hovered {
+                        st.hovered = h;
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    st.pressed = st.hit(x, y);
                     st.needs_anim = true;
                     st.dirty = true;
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                st.pressed = st.hit(x, y);
-                st.needs_anim = true;
-                st.dirty = true;
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
-                    if p == h {
-                        match h {
-                            UninstHit::ToggleSettings => st.remove_settings = !st.remove_settings,
-                            UninstHit::Cancel => {
-                                st.result = None;
-                                let _ = DestroyWindow(hwnd);
-                                return LRESULT(0);
-                            }
-                            UninstHit::Confirm => {
-                                st.result = Some(st.remove_settings);
-                                let _ = DestroyWindow(hwnd);
-                                return LRESULT(0);
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
+                        if p == h {
+                            match h {
+                                UninstHit::ToggleSettings => {
+                                    st.remove_settings = !st.remove_settings;
+                                }
+                                UninstHit::Cancel => {
+                                    st.result = None;
+                                    destroy_win = true;
+                                }
+                                UninstHit::Confirm => {
+                                    st.result = Some(st.remove_settings);
+                                    destroy_win = true;
+                                }
                             }
                         }
                     }
+                    st.needs_anim = true;
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
                 }
-                st.needs_anim = true;
-                st.dirty = true;
-                return LRESULT(0);
+                WM_CLOSE => {
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_DESTROY => {
+                    st.closed = true;
+                    handled = Some(LRESULT(0));
+                }
+                _ => {}
             }
-            WM_CLOSE => {
-                let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                st.closed = true;
-                return LRESULT(0);
-            }
-            _ => {}
+        }
+        if destroy_win {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -568,97 +578,105 @@ impl UpdateState {
 unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut UpdateState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_PAINT => {
-                st.render();
-                let _ = ValidateRect(hwnd, None);
-                return LRESULT(0);
-            }
-            WM_DL_PROGRESS => {
-                st.needs_anim = true;
-                st.dirty = true;
-                return LRESULT(0);
-            }
-            WM_DL_FINISHED => {
-                st.downloading = false;
-                let res = st.dl_result.lock().ok().and_then(|mut g| g.take());
-                if let Some(r) = res {
-                    match r {
-                        Ok(path) => match launch_installer(&path) {
-                            Ok(()) => {
-                                st.outcome = UpdateDialogOutcome::LaunchedInstaller;
-                                let _ = DestroyWindow(hwnd);
-                                return LRESULT(0);
-                            }
+        let mut destroy_win = false;
+        let mut handled: Option<LRESULT> = None;
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_ERASEBKGND => handled = Some(LRESULT(1)),
+                WM_PAINT => {
+                    st.render();
+                    let _ = ValidateRect(hwnd, None);
+                    handled = Some(LRESULT(0));
+                }
+                WM_DL_PROGRESS => {
+                    st.needs_anim = true;
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_DL_FINISHED => {
+                    st.downloading = false;
+                    let res = st.dl_result.lock().ok().and_then(|mut g| g.take());
+                    if let Some(r) = res {
+                        match r {
+                            Ok(path) => match launch_installer(&path) {
+                                Ok(()) => {
+                                    st.outcome = UpdateDialogOutcome::LaunchedInstaller;
+                                    destroy_win = true;
+                                }
+                                Err(e) => {
+                                    st.is_error = true;
+                                    st.status_text = e;
+                                }
+                            },
                             Err(e) => {
                                 st.is_error = true;
                                 st.status_text = e;
                             }
-                        },
-                        Err(e) => {
-                            st.is_error = true;
-                            st.status_text = e;
                         }
                     }
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
                 }
-                st.dirty = true;
-                return LRESULT(0);
-            }
-            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && !st.downloading => {
-                let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                let h = st.hit(x, y);
-                if h != st.hovered {
-                    st.hovered = h;
+                WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && !st.downloading => {
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSEMOVE => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    let h = st.hit(x, y);
+                    if h != st.hovered {
+                        st.hovered = h;
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    st.pressed = st.hit(x, y);
                     st.needs_anim = true;
                     st.dirty = true;
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                st.pressed = st.hit(x, y);
-                st.needs_anim = true;
-                st.dirty = true;
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
-                    if p == h {
-                        match h {
-                            UpdHit::OpenGithub => open_release_page(Some(&st.info.html_url)),
-                            UpdHit::Postpone if !st.downloading => {
-                                st.outcome = UpdateDialogOutcome::Postpone;
-                                let _ = DestroyWindow(hwnd);
-                                return LRESULT(0);
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
+                        if p == h {
+                            match h {
+                                UpdHit::OpenGithub => open_release_page(Some(&st.info.html_url)),
+                                UpdHit::Postpone if !st.downloading => {
+                                    st.outcome = UpdateDialogOutcome::Postpone;
+                                    destroy_win = true;
+                                }
+                                UpdHit::UpdateNow if !st.downloading => st.start_download(hwnd),
+                                _ => {}
                             }
-                            UpdHit::UpdateNow if !st.downloading => st.start_download(hwnd),
-                            _ => {}
                         }
                     }
+                    st.needs_anim = true;
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
                 }
-                st.needs_anim = true;
-                st.dirty = true;
-                return LRESULT(0);
+                WM_CLOSE => {
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_DESTROY => {
+                    st.closed = true;
+                    handled = Some(LRESULT(0));
+                }
+                _ => {}
             }
-            WM_CLOSE => {
-                let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                st.closed = true;
-                return LRESULT(0);
-            }
-            _ => {}
+        }
+        if destroy_win {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)

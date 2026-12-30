@@ -115,14 +115,25 @@ pub fn try_parse_release_version(raw: &str) -> Option<SemVer> {
 
 pub fn is_trusted_release_url(url: &str) -> bool {
     let trimmed = url.trim();
+    if trimmed.contains(['\r', '\n', '\0']) {
+        return false;
+    }
     let Some(rest) = trimmed.strip_prefix("https://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
+    if authority.contains('@') || authority.contains('\\') {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or("");
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port != "443" {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
     TRUSTED_HOSTS.iter().any(|h| h.eq_ignore_ascii_case(host))
 }
 
@@ -503,12 +514,12 @@ fn open_trusted_request(
                     .trim_end_matches('\0')
                     .trim()
                     .to_string();
-                if next.starts_with("https://") {
+                if is_trusted_release_url(&next) {
                     current_url = next;
                     continue;
                 }
-                return Err("Перенаправление на недоверенный протокол заблокировано.".to_string());
             }
+            return Err("Перенаправление на недоверенный адрес заблокировано.".to_string());
         }
 
         let mut content_len_str = vec![0u16; 64];
@@ -672,6 +683,9 @@ mod tests {
         assert!(!is_trusted_release_url("http://github.com/c3h999/SeShotRec"));
         assert!(!is_trusted_release_url("https://evil.example.com/SeShotRec-Setup.exe"));
         assert!(!is_trusted_release_url("https://github.com@evil.com/file.exe"));
+        assert!(!is_trusted_release_url("https://github.com\\evil.com/file.exe"));
+        assert!(!is_trusted_release_url("https://github.com:8443/file.exe"));
+        assert!(is_trusted_release_url("https://github.com:443/c3h999/SeShotRec"));
     }
 
     #[test]

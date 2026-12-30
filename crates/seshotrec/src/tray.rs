@@ -481,99 +481,115 @@ unsafe extern "system" fn tray_menu_wnd_proc(
 ) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayMenuState;
     if !ptr.is_null() {
-        let st = &mut *ptr;
-        match msg {
-            WM_MENU_VSYNC => {
-                let now = Instant::now();
-                let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
-                st.last_tick = now;
-                render_tray_menu(hwnd, st, dt);
-                return LRESULT(0);
-            }
-            WM_SETCURSOR => {
-                let id = if st.hovered.is_some() { IDC_HAND } else { IDC_ARROW };
-                if let Ok(cur) = LoadCursorW(None, id) {
-                    SetCursor(cur);
+        if msg == WM_NCDESTROY {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(ptr));
+            return LRESULT(0);
+        }
+
+        let mut destroy_win = false;
+        let mut post_action: Option<(HWND, usize)> = None;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_MENU_VSYNC => {
+                    let now = Instant::now();
+                    let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+                    st.last_tick = now;
+                    render_tray_menu(hwnd, st, dt);
+                    handled = Some(LRESULT(0));
                 }
-                return LRESULT(1);
-            }
-            WM_ACTIVATE => {
-                if (wparam.0 & 0xFFFF) == 0 {
-                    let _ = DestroyWindow(hwnd);
-                }
-                return LRESULT(0);
-            }
-            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-                let _ = DestroyWindow(hwnd);
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                if !st.tracking_mouse {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                    st.tracking_mouse = true;
-                }
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let new_hov = st.items.iter().position(|it| it.rect.contains(x, y));
-                if new_hov != st.hovered {
-                    st.hovered = new_hov;
-                    ensure_menu_pacer(hwnd, st);
-                }
-                return LRESULT(0);
-            }
-            WM_MOUSELEAVE => {
-                st.tracking_mouse = false;
-                if st.hovered.is_some() || st.pressed.is_some() {
-                    st.hovered = None;
-                    st.pressed = None;
-                    ensure_menu_pacer(hwnd, st);
-                }
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                st.pressed = st.items.iter().position(|it| it.rect.contains(x, y));
-                ensure_menu_pacer(hwnd, st);
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
-                let hit = st.items.iter().position(|it| it.rect.contains(x, y));
-                let owner = st.owner_hwnd;
-                if let (Some(p), Some(h)) = (st.pressed, hit) {
-                    if p == h {
-                        let action = st.items[h].action;
-                        let _ = DestroyWindow(hwnd);
-                        let _ = PostMessageW(owner, WM_MENU_ACTION, WPARAM(action), LPARAM(0));
-                        return LRESULT(0);
+                WM_SETCURSOR => {
+                    let id = if st.hovered.is_some() { IDC_HAND } else { IDC_ARROW };
+                    if let Ok(cur) = LoadCursorW(None, id) {
+                        SetCursor(cur);
                     }
+                    handled = Some(LRESULT(1));
                 }
-                st.pressed = None;
-                ensure_menu_pacer(hwnd, st);
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                st.pacer = None;
-                ACTIVE_MENU_HWND.with(|cell| {
-                    if *cell.borrow() == Some(hwnd) {
-                        *cell.borrow_mut() = None;
+                WM_ACTIVATE => {
+                    if (wparam.0 & 0xFFFF) == 0 {
+                        destroy_win = true;
                     }
-                });
+                    handled = Some(LRESULT(0));
+                }
+                WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSEMOVE => {
+                    if !st.tracking_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+                        st.tracking_mouse = true;
+                    }
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let new_hov = st.items.iter().position(|it| it.rect.contains(x, y));
+                    if new_hov != st.hovered {
+                        st.hovered = new_hov;
+                        ensure_menu_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSELEAVE => {
+                    st.tracking_mouse = false;
+                    if st.hovered.is_some() || st.pressed.is_some() {
+                        st.hovered = None;
+                        st.pressed = None;
+                        ensure_menu_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    st.pressed = st.items.iter().position(|it| it.rect.contains(x, y));
+                    ensure_menu_pacer(hwnd, st);
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.surface.dpi);
+                    let hit = st.items.iter().position(|it| it.rect.contains(x, y));
+                    if let (Some(p), Some(h)) = (st.pressed.take(), hit) {
+                        if p == h {
+                            post_action = Some((st.owner_hwnd, st.items[h].action));
+                            destroy_win = true;
+                        }
+                    }
+                    if !destroy_win {
+                        ensure_menu_pacer(hwnd, st);
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_DESTROY => {
+                    st.pacer = None;
+                    ACTIVE_MENU_HWND.with(|cell| {
+                        if *cell.borrow() == Some(hwnd) {
+                            *cell.borrow_mut() = None;
+                        }
+                    });
+                }
+                _ => {}
             }
-            WM_NCDESTROY => {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr));
-                return LRESULT(0);
-            }
-            _ => {}
+        }
+
+        // DestroyWindow synchronously invokes WM_NCDESTROY (which frees `ptr`), so run strictly after `&mut` drops
+        if destroy_win {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some((owner, action)) = post_action {
+            let _ = PostMessageW(owner, WM_MENU_ACTION, WPARAM(action), LPARAM(0));
+        }
+        if let Some(res) = handled {
+            return res;
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
