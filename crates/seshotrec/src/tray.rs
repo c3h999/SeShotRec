@@ -7,8 +7,8 @@ use ssr_ui::widgets::{
     draw_button_smooth, draw_divider_h, draw_panel_surface, ButtonStyle, SmoothTracker, UiRect,
 };
 use ssr_ui::win32_window::{
-    dip_to_px, load_embedded_app_icon_sized, module_handle, px_to_dip, register_window_class,
-    window_dpi, LayeredSurface, VsyncPacer,
+    dip_to_px, exclude_from_capture, load_embedded_app_icon_sized, module_handle, px_to_dip,
+    register_window_class, window_dpi, LayeredSurface, VsyncPacer,
 };
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -30,10 +30,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, PostMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HICON, ICONINFO, SM_CXSMICON, SW_SHOW,
-    WM_ACTIVATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostMessageW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HICON, ICONINFO,
+    IDC_ARROW, IDC_HAND, SM_CXSMICON, SW_SHOW, WM_ACTIVATE, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = 0x8000 + 10;
@@ -93,7 +94,7 @@ impl TrayIcon {
             owns_paused_icon,
             added: false,
         };
-        tray.add("SeShotRec — Скриншот и запись экрана");
+        tray.add("SeShotRec");
         tray
     }
 
@@ -366,6 +367,7 @@ pub fn show_tray_menu(owner_hwnd: HWND) {
         Err(_) => return,
     };
 
+    exclude_from_capture(hwnd);
     let dpi = window_dpi(hwnd);
     let w_px = dip_to_px(total_w, dpi);
     let h_px = dip_to_px(total_h, dpi);
@@ -487,6 +489,13 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 st.last_tick = now;
                 render_tray_menu(hwnd, st, dt);
                 return LRESULT(0);
+            }
+            WM_SETCURSOR => {
+                let id = if st.hovered.is_some() { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, id) {
+                    SetCursor(cur);
+                }
+                return LRESULT(1);
             }
             WM_ACTIVATE => {
                 if (wparam.0 & 0xFFFF) == 0 {

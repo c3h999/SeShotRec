@@ -39,7 +39,7 @@
 
 ## Установка
 
-1. Скачайте **`SeShotRec-Setup-2.0.0-win-x64.exe`** (`~1.3 МБ`, установщик) или **`SeShotRec-Portable-2.0.0-win-x64.exe`** (`~0.8 МБ`, без установки) со страницы [Releases](../../releases).
+1. Скачайте **`SeShotRec-Setup-2.0.1-win-x64.exe`** (`~1.3 МБ`, установщик) или **`SeShotRec-Portable-2.0.1-win-x64.exe`** (`~0.8 МБ`, без установки) со страницы [Releases](../../releases).
 2. Для записи видео требуется [FFmpeg](https://ffmpeg.org/) (установщик может поставить его автоматически через `winget`, либо выполните `winget install Gyan.FFmpeg.Essentials`).
 
 ## Сборка из исходников

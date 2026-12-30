@@ -39,9 +39,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, SetCursor,
     SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, IDC_ARROW, IDC_CROSS,
-    IDC_HAND, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IDC_HAND, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const OVERLAY_CLASS: &str = "SeShotRec_SelectionOverlay";
@@ -116,7 +117,7 @@ struct OverlayState {
     logo_bitmap: Option<ID2D1Bitmap>,
     icons: IconCache,
     blur_cache: Vec<Vec<(D2D_RECT_F, D2D1_COLOR_F)>>,
-    blur_cache_len: usize,
+    blur_cache_rev: u64,
 
     has_selection: bool,
     selection: UiRect,
@@ -236,7 +237,7 @@ where
         logo_bitmap,
         icons: IconCache::new(),
         blur_cache: Vec::new(),
-        blur_cache_len: 0,
+        blur_cache_rev: u64::MAX,
         has_selection: false,
         selection: UiRect::default(),
         drag_mode: DragMode::None,
@@ -386,65 +387,39 @@ impl OverlayState {
         );
     }
 
+    fn clear_panel_layout(&mut self) {
+        self.buttons.clear();
+        self.swatch_rects.clear();
+        self.tool_panel_rect = UiRect::default();
+        self.action_panel_rect = UiRect::default();
+        self.popover_rect = UiRect::default();
+        self.hovered = None;
+        self.pressed = None;
+    }
+
     fn recompute_layout(&mut self) {
         self.buttons.clear();
         self.swatch_rects.clear();
-        if !self.has_selection || self.selection.w < 4.0 || self.selection.h < 4.0 {
+        if !self.has_selection
+            || self.drag_mode == DragMode::Creating
+            || self.selection.w < 4.0
+            || self.selection.h < 4.0
+        {
             self.tool_panel_rect = UiRect::default();
             self.action_panel_rect = UiRect::default();
             self.popover_rect = UiRect::default();
             return;
         }
 
-        // Exact 18px clearance from selection border (prevents overlap with 8 handles!)
-        const GAP: f32 = 18.0;
-        const MARGIN: f32 = 12.0;
         const PAD: f32 = 6.0;
 
-        // 1. Vertical DrawingToolbar (`MinWidth=136`, matching overlay.png 1-to-1)
+        // 1. Measure DrawingToolbar (`MinWidth=136`, matching overlay.png 1-to-1)
         let tool_w = 136.0f32;
         let row_h = 32.0f32;
         let row_gap = 2.0f32;
         let tool_h = PAD * 2.0 + 8.0 * row_h + 7.0 * row_gap + 13.0;
 
-        let mut tx = self.selection.right() + GAP;
-        if tx + tool_w + MARGIN > self.width_dip {
-            tx = self.selection.x - GAP - tool_w;
-        }
-        if tx < MARGIN {
-            tx = (self.selection.right() - tool_w - 10.0)
-                .clamp(MARGIN, (self.width_dip - tool_w - MARGIN).max(MARGIN));
-        }
-        let ty = (self.selection.bottom().min(self.height_dip - MARGIN) - tool_h)
-            .clamp(MARGIN, (self.height_dip - tool_h - MARGIN).max(MARGIN));
-        self.tool_panel_rect = UiRect::new(tx, ty, tool_w, tool_h);
-
-        let tool_defs: [(UiHit, Option<IconName>, &'static str, bool); 8] = [
-            (UiHit::Tool(AnnotationTool::Select), Some(IconName::CursorPointer), "Курсор", false),
-            (UiHit::Tool(AnnotationTool::Pen), Some(IconName::EditPencil), "Кисть", false),
-            (UiHit::Tool(AnnotationTool::Line), Some(IconName::Slash), "Линия", false),
-            (UiHit::Tool(AnnotationTool::Arrow), Some(IconName::ArrowUpRight), "Стрелка", false),
-            (UiHit::Tool(AnnotationTool::Blur), Some(IconName::DotsGrid3x3), "Размытие", true),
-            (UiHit::ColorBtn, None, "Цвет", false),
-            (UiHit::Undo, Some(IconName::Undo), "Назад", false),
-            (UiHit::Redo, Some(IconName::Redo), "Вперёд", false),
-        ];
-
-        let mut cy = ty + PAD;
-        for (hit, icon, label, divider_after) in tool_defs {
-            self.buttons.push(OverlayButton {
-                hit,
-                rect: UiRect::new(tx + PAD, cy, tool_w - PAD * 2.0, row_h),
-                icon,
-                label,
-            });
-            cy += row_h + row_gap;
-            if divider_after {
-                cy += 13.0;
-            }
-        }
-
-        // 2. Horizontal ActionToolbar (exact order & Expand icon from overlay.png)
+        // 2. Measure ActionToolbar (exact order & Expand icon from overlay.png)
         // Запись | Звук | Микрофон | Весь экран | Сохранить | Копировать | Закрыть
         let action_defs: [(UiHit, IconName, &'static str, f32, bool); 7] = [
             (UiHit::Record, IconName::VideoCamera, "Запись", 88.0, false),
@@ -477,17 +452,47 @@ impl OverlayState {
         let action_w = total_btns_w + PAD * 2.0;
         let action_h = btn_h + 10.0; // Padding="6,5"
 
-        let ax = (self.selection.right() - action_w)
-            .clamp(MARGIN, (self.width_dip - action_w - MARGIN).max(MARGIN));
-        let mut ay = self.selection.bottom() + GAP;
-        if ay + action_h + MARGIN > self.height_dip {
-            ay = self.selection.y - GAP - action_h;
-        }
-        if ay < MARGIN {
-            ay = (self.height_dip - action_h - MARGIN).max(MARGIN);
-        }
-        self.action_panel_rect = UiRect::new(ax, ay, action_w, action_h);
+        let layout = compute_overlay_panel_layout(
+            self.selection,
+            self.width_dip,
+            self.height_dip,
+            (tool_w, tool_h),
+            (action_w, action_h),
+            self.color_popover_open,
+        );
+        self.tool_panel_rect = layout.tool_panel;
+        self.action_panel_rect = layout.action_panel;
+        self.popover_rect = layout.popover;
 
+        let tx = self.tool_panel_rect.x;
+        let ty = self.tool_panel_rect.y;
+        let tool_defs: [(UiHit, Option<IconName>, &'static str, bool); 8] = [
+            (UiHit::Tool(AnnotationTool::Select), Some(IconName::CursorPointer), "Курсор", false),
+            (UiHit::Tool(AnnotationTool::Pen), Some(IconName::EditPencil), "Кисть", false),
+            (UiHit::Tool(AnnotationTool::Line), Some(IconName::Slash), "Линия", false),
+            (UiHit::Tool(AnnotationTool::Arrow), Some(IconName::ArrowUpRight), "Стрелка", false),
+            (UiHit::Tool(AnnotationTool::Blur), Some(IconName::DotsGrid3x3), "Размытие", true),
+            (UiHit::ColorBtn, None, "Цвет", false),
+            (UiHit::Undo, Some(IconName::Undo), "Назад", false),
+            (UiHit::Redo, Some(IconName::Redo), "Вперёд", false),
+        ];
+
+        let mut cy = ty + PAD;
+        for (hit, icon, label, divider_after) in tool_defs {
+            self.buttons.push(OverlayButton {
+                hit,
+                rect: UiRect::new(tx + PAD, cy, tool_w - PAD * 2.0, row_h),
+                icon,
+                label,
+            });
+            cy += row_h + row_gap;
+            if divider_after {
+                cy += 13.0;
+            }
+        }
+
+        let ax = self.action_panel_rect.x;
+        let ay = self.action_panel_rect.y;
         let mut cx = ax + PAD;
         for (hit, icon, label, bw, divider_after) in action_defs {
             self.buttons.push(OverlayButton {
@@ -502,19 +507,11 @@ impl OverlayState {
             }
         }
 
-        // 3. Color & Thickness Popover (matches SelectionOverlayWindow.xaml: 4x2 colors + 3 thickness bars)
-        if self.color_popover_open {
-            let pop_w = 164.0f32;
-            let pop_h = 176.0f32;
-            let mut px = self.tool_panel_rect.x - 10.0 - pop_w;
-            if px < MARGIN {
-                px = self.tool_panel_rect.right() + 10.0;
-            }
-            let py = (self.tool_panel_rect.y + 130.0)
-                .clamp(MARGIN, (self.height_dip - pop_h - MARGIN).max(MARGIN));
-            self.popover_rect = UiRect::new(px, py, pop_w, pop_h);
+        // 3. Color & Thickness Popover swatches (4x2 colors + 3 thickness bars)
+        if self.color_popover_open && self.popover_rect.w > 0.0 {
+            let px = self.popover_rect.x;
+            let py = self.popover_rect.y;
 
-            // 4x2 grid of 8 colors
             let cell = 32.0f32;
             let gap = 4.0f32;
             let gx0 = px + 12.0;
@@ -528,7 +525,6 @@ impl OverlayState {
                 ));
             }
 
-            // 3 thickness bar buttons (2px / 4px / 7px)
             let th_w = 42.0f32;
             let th_h = 28.0f32;
             let th_gap = 7.0f32;
@@ -540,8 +536,6 @@ impl OverlayState {
                     UiRect::new(tx0 + i as f32 * (th_w + th_gap), ty0, th_w, th_h),
                 ));
             }
-        } else {
-            self.popover_rect = UiRect::default();
         }
     }
 
@@ -830,15 +824,20 @@ impl OverlayState {
                     stroke_rounded_rect(&rt, hr, 3.0, theme::PANEL_BORDER, 1.5);
                 }
 
-                // Dimension badge (dot + monospace W × H, CornerRadius 8)
+                // Dimension badge (dot + monospace W × H, CornerRadius 8), avoiding toolbar overlap
                 let reg_px = self.selection_to_px();
                 let dim_text = format!("{} × {}", reg_px.width, reg_px.height);
                 let (tw, _) = self.ctx.measure_text(&dim_text, &self.ctx.font_mono_12);
                 let bw = tw + 30.0;
                 let bh = 26.0;
-                let bx = s.x.clamp(12.0, (self.width_dip - bw - 12.0).max(12.0));
-                let by = if s.y >= bh + 12.0 { s.y - bh - 8.0 } else { s.y + 8.0 };
-                let badge_rect = UiRect::new(bx, by, bw, bh);
+                let badge_rect = compute_badge_rect(
+                    s,
+                    self.width_dip,
+                    self.height_dip,
+                    (bw, bh),
+                    self.action_panel_rect,
+                    self.tool_panel_rect,
+                );
                 fill_rounded_rect(&rt, badge_rect, 8.0, theme::PANEL_BG);
                 stroke_rounded_rect(&rt, badge_rect, 8.0, theme::PANEL_BORDER, 1.0);
                 draw_dot(&rt, badge_rect.x + 11.5, badge_rect.y + bh * 0.5, 2.5, theme::ACCENT_PRIMARY_HOVER);
@@ -853,7 +852,7 @@ impl OverlayState {
                     false,
                 );
 
-                if self.toolbar_t > 0.02 {
+                if self.toolbar_t > 0.02 && self.tool_panel_rect.w > 0.0 {
                     self.draw_toolbars(&rt);
                 }
             }
@@ -863,20 +862,19 @@ impl OverlayState {
     }
 
     fn sync_blur_cache(&mut self) {
-        let count = self.history.items().len();
-        if count == self.blur_cache_len {
+        let rev = self.history.revision();
+        if rev == self.blur_cache_rev {
             return;
         }
-        self.blur_cache.truncate(count);
-        for idx in self.blur_cache.len()..count {
-            let item = &self.history.items()[idx];
+        self.blur_cache.clear();
+        for item in self.history.items() {
             if item.tool == AnnotationTool::Blur {
                 self.blur_cache.push(self.compute_blur_blocks(item));
             } else {
                 self.blur_cache.push(Vec::new());
             }
         }
-        self.blur_cache_len = count;
+        self.blur_cache_rev = rev;
     }
 
     fn compute_blur_blocks(&self, item: &AnnotationItem) -> Vec<(D2D_RECT_F, D2D1_COLOR_F)> {
@@ -1364,6 +1362,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                     st.history.clear();
                     st.selection = UiRect::new(x, y, 0.0, 0.0);
                     st.drag_mode = DragMode::Creating;
+                    st.toolbar_t = 0.0;
+                    st.clear_panel_layout();
                 }
                 st.needs_anim = true;
                 st.dirty = true;
@@ -1478,6 +1478,20 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
                 return LRESULT(0);
             }
+            WM_CAPTURECHANGED => {
+                if st.drag_mode != DragMode::None || st.pressed.is_some() {
+                    if st.drag_mode == DragMode::Creating && (st.selection.w < 8.0 || st.selection.h < 8.0) {
+                        st.has_selection = false;
+                    }
+                    st.drag_mode = DragMode::None;
+                    st.active_item = None;
+                    st.pressed = None;
+                    st.recompute_layout();
+                    st.needs_anim = true;
+                    st.dirty = true;
+                }
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 st.closed = true;
                 return LRESULT(0);
@@ -1487,4 +1501,218 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OverlayPanelLayout {
+    tool_panel: UiRect,
+    action_panel: UiRect,
+    popover: UiRect,
+}
+
+fn rects_overlap_with_gap(a: UiRect, b: UiRect, gap: f32) -> bool {
+    if a.w <= 0.0 || a.h <= 0.0 || b.w <= 0.0 || b.h <= 0.0 {
+        return false;
+    }
+    a.x < b.right() + gap
+        && a.right() + gap > b.x
+        && a.y < b.bottom() + gap
+        && a.bottom() + gap > b.y
+}
+
+fn compute_overlay_panel_layout(
+    sel: UiRect,
+    screen_w: f32,
+    screen_h: f32,
+    tool_size: (f32, f32),
+    action_size: (f32, f32),
+    popover_open: bool,
+) -> OverlayPanelLayout {
+    // 18px clearance from selection border so 8 resize handles are never obscured
+    const GAP: f32 = 18.0;
+    const PANEL_GAP: f32 = 10.0;
+    const MARGIN: f32 = 12.0;
+
+    let (tool_w, tool_h) = tool_size;
+    let (action_w, action_h) = action_size;
+
+    // 1. Position horizontal ActionToolbar first (primary wide bar)
+    let ax = (sel.right() - action_w).clamp(MARGIN, (screen_w - action_w - MARGIN).max(MARGIN));
+    let mut ay = sel.bottom() + GAP;
+    if ay + action_h + MARGIN > screen_h {
+        ay = sel.y - GAP - action_h;
+    }
+    if ay < MARGIN {
+        ay = (sel.bottom() - action_h - MARGIN)
+            .clamp(MARGIN, (screen_h - action_h - MARGIN).max(MARGIN));
+    }
+    let action_panel = UiRect::new(ax, ay, action_w, action_h);
+
+    // 2. Position vertical DrawingToolbar without ever overlapping ActionToolbar
+    let mut inside_right = false;
+    let mut tx = sel.right() + GAP;
+    if tx + tool_w + MARGIN > screen_w {
+        tx = sel.x - GAP - tool_w;
+    }
+    if tx < MARGIN {
+        inside_right = true;
+        tx = (sel.right() - tool_w - MARGIN)
+            .clamp(MARGIN, (screen_w - tool_w - MARGIN).max(MARGIN));
+    }
+    let mut ty = (sel.bottom().min(screen_h - MARGIN) - tool_h)
+        .clamp(MARGIN, (screen_h - tool_h - MARGIN).max(MARGIN));
+
+    let mut tool_panel = UiRect::new(tx, ty, tool_w, tool_h);
+    if rects_overlap_with_gap(tool_panel, action_panel, PANEL_GAP) {
+        // When both panels sit inside the right edge, share the exact same crisp right alignment
+        if inside_right && (action_panel.right() - tool_panel.right()).abs() <= 16.0 {
+            tx = (action_panel.right() - tool_w)
+                .clamp(MARGIN, (screen_w - tool_w - MARGIN).max(MARGIN));
+        }
+
+        let above_y = action_panel.y - PANEL_GAP - tool_h;
+        let below_y = action_panel.bottom() + PANEL_GAP;
+        if above_y >= MARGIN {
+            ty = above_y;
+        } else if below_y + tool_h + MARGIN <= screen_h {
+            ty = below_y;
+        } else {
+            // Ultra-short screen fallback: place beside ActionToolbar horizontally
+            let left_x = action_panel.x - PANEL_GAP - tool_w;
+            let right_x = action_panel.right() + PANEL_GAP;
+            if left_x >= MARGIN {
+                tx = left_x;
+            } else if right_x + tool_w + MARGIN <= screen_w {
+                tx = right_x;
+            }
+        }
+        tool_panel = UiRect::new(tx, ty, tool_w, tool_h);
+    }
+
+    // 3. Position Color & Thickness Popover avoiding both DrawingToolbar and ActionToolbar
+    let popover = if popover_open {
+        let pop_w = 164.0f32;
+        let pop_h = 176.0f32;
+        let mut px = tool_panel.x - PANEL_GAP - pop_w;
+        if px < MARGIN {
+            px = (tool_panel.right() + PANEL_GAP)
+                .clamp(MARGIN, (screen_w - pop_w - MARGIN).max(MARGIN));
+        }
+        let mut py = (tool_panel.y + 130.0)
+            .clamp(MARGIN, (screen_h - pop_h - MARGIN).max(MARGIN));
+        let mut pop = UiRect::new(px, py, pop_w, pop_h);
+        if rects_overlap_with_gap(pop, action_panel, PANEL_GAP) {
+            let above_y = action_panel.y - PANEL_GAP - pop_h;
+            let below_y = action_panel.bottom() + PANEL_GAP;
+            if above_y >= MARGIN {
+                py = above_y;
+            } else if below_y + pop_h + MARGIN <= screen_h {
+                py = below_y;
+            }
+            pop = UiRect::new(px, py, pop_w, pop_h);
+        }
+        pop
+    } else {
+        UiRect::default()
+    };
+
+    OverlayPanelLayout {
+        tool_panel,
+        action_panel,
+        popover,
+    }
+}
+
+fn compute_badge_rect(
+    sel: UiRect,
+    screen_w: f32,
+    screen_h: f32,
+    badge_size: (f32, f32),
+    action_panel: UiRect,
+    tool_panel: UiRect,
+) -> UiRect {
+    const MARGIN: f32 = 12.0;
+    const GAP: f32 = 6.0;
+    let (bw, bh) = badge_size;
+    let bx = sel.x.clamp(MARGIN, (screen_w - bw - MARGIN).max(MARGIN));
+    let in_x = (sel.x + 10.0).clamp(MARGIN, (screen_w - bw - MARGIN).max(MARGIN));
+
+    let mut candidates = Vec::with_capacity(4);
+    if sel.y >= bh + MARGIN {
+        candidates.push(UiRect::new(bx, sel.y - bh - 8.0, bw, bh));
+    }
+    candidates.push(UiRect::new(in_x, (sel.y + 10.0).clamp(MARGIN, (screen_h - bh - MARGIN).max(MARGIN)), bw, bh));
+    if action_panel.y >= bh + MARGIN + GAP {
+        candidates.push(UiRect::new(bx, action_panel.y - bh - 8.0, bw, bh));
+    }
+    candidates.push(UiRect::new(
+        in_x,
+        (sel.bottom() - bh - 10.0).clamp(MARGIN, (screen_h - bh - MARGIN).max(MARGIN)),
+        bw,
+        bh,
+    ));
+
+    for cand in &candidates {
+        if !rects_overlap_with_gap(*cand, action_panel, GAP)
+            && !rects_overlap_with_gap(*cand, tool_panel, GAP)
+        {
+            return *cand;
+        }
+    }
+    candidates[0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_no_overlap(sel: UiRect, sw: f32, sh: f32) {
+        let layout = compute_overlay_panel_layout(sel, sw, sh, (136.0, 295.0), (744.0, 42.0), true);
+        assert!(
+            !rects_overlap_with_gap(layout.tool_panel, layout.action_panel, 0.0),
+            "tool {:?} overlaps action {:?} for sel {:?} on {}x{}",
+            layout.tool_panel, layout.action_panel, sel, sw, sh
+        );
+        assert!(
+            !rects_overlap_with_gap(layout.popover, layout.action_panel, 0.0),
+            "popover {:?} overlaps action {:?} for sel {:?} on {}x{}",
+            layout.popover, layout.action_panel, sel, sw, sh
+        );
+        assert!(
+            !rects_overlap_with_gap(layout.popover, layout.tool_panel, 0.0),
+            "popover {:?} overlaps tool {:?} for sel {:?} on {}x{}",
+            layout.popover, layout.tool_panel, sel, sw, sh
+        );
+        let badge = compute_badge_rect(sel, sw, sh, (110.0, 26.0), layout.action_panel, layout.tool_panel);
+        assert!(
+            !rects_overlap_with_gap(badge, layout.action_panel, 0.0),
+            "badge {:?} overlaps action {:?} for sel {:?} on {}x{}",
+            badge, layout.action_panel, sel, sw, sh
+        );
+    }
+
+    #[test]
+    fn panels_never_overlap_across_all_screen_edges() {
+        // Fullscreen (Ctrl+A) at 1080p, 150% DPI (1280x720), and 1366x768
+        assert_no_overlap(UiRect::new(0.0, 0.0, 1920.0, 1080.0), 1920.0, 1080.0);
+        assert_no_overlap(UiRect::new(0.0, 0.0, 1280.0, 720.0), 1280.0, 720.0);
+        assert_no_overlap(UiRect::new(0.0, 0.0, 1366.0, 768.0), 1366.0, 768.0);
+
+        // Bottom-right corner drag (exact user screenshot scenario)
+        assert_no_overlap(UiRect::new(400.0, 200.0, 1520.0, 880.0), 1920.0, 1080.0);
+        // Bottom-left narrow selection (action flips above, tool sits right)
+        assert_no_overlap(UiRect::new(20.0, 700.0, 300.0, 370.0), 1920.0, 1080.0);
+        // Top-right small selection
+        assert_no_overlap(UiRect::new(1650.0, 10.0, 260.0, 220.0), 1920.0, 1080.0);
+        // Top-wide strip touching both left & right
+        assert_no_overlap(UiRect::new(0.0, 0.0, 1920.0, 200.0), 1920.0, 1080.0);
+        // Tiny top-left selection
+        assert_no_overlap(UiRect::new(0.0, 0.0, 100.0, 80.0), 1920.0, 1080.0);
+        // Short bottom-left selection
+        assert_no_overlap(UiRect::new(10.0, 900.0, 200.0, 160.0), 1920.0, 1080.0);
+        // Bottom strip touching right edge
+        assert_no_overlap(UiRect::new(1200.0, 920.0, 720.0, 160.0), 1920.0, 1080.0);
+        // Centered standard selection
+        assert_no_overlap(UiRect::new(300.0, 200.0, 800.0, 500.0), 1920.0, 1080.0);
+    }
 }

@@ -3,7 +3,7 @@
 //! 2. `RecordingControlBar`: draggable Studio Graphite floating bar with timer, audio icons,
 //!    Pause/Resume, Stop, and Cancel.
 
-use crate::platform::primary_work_area;
+use crate::platform::work_area_for_region;
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::to_wide_null;
 use ssr_ui::d2d::D2dContext;
@@ -28,9 +28,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCDESTROY, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    LoadCursorW, PostMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GWLP_USERDATA, IDC_HAND, IDC_SIZEALL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
+    WM_SETCURSOR, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -202,16 +203,16 @@ impl RecordingControlBar {
         let ctx = D2dContext::new().ok()?;
 
         let pad = 12.0f32;
-        let panel_w = 486.0f32;
+        let panel_w = 524.0f32;
         let panel_h = 46.0f32;
         let total_w = panel_w + pad * 2.0;
         let total_h = panel_h + pad * 2.0;
 
         let panel_rect = UiRect::new(pad, pad, panel_w, panel_h);
         let btn_y = panel_rect.y + 7.0;
-        let cancel_rect = UiRect::new(panel_rect.right() - 8.0 - 82.0, btn_y, 82.0, 32.0);
+        let cancel_rect = UiRect::new(panel_rect.right() - 8.0 - 84.0, btn_y, 84.0, 32.0);
         let stop_rect = UiRect::new(cancel_rect.x - 6.0 - 78.0, btn_y, 78.0, 32.0);
-        let pause_rect = UiRect::new(stop_rect.x - 6.0 - 110.0, btn_y, 110.0, 32.0);
+        let pause_rect = UiRect::new(stop_rect.x - 6.0 - 114.0, btn_y, 114.0, 32.0);
 
         let cls = to_wide_null(BAR_CLASS);
         let hwnd = unsafe {
@@ -238,8 +239,8 @@ impl RecordingControlBar {
         let h_px = dip_to_px(total_h, dpi);
         let surface = LayeredSurface::new(&ctx, w_px, h_px, dpi).ok()?;
 
-        // Place bar neatly below or above the recorded region (clamped inside work area)
-        let wa = primary_work_area();
+        // Place bar neatly below or above the recorded region on the same monitor
+        let wa = work_area_for_region(region_px);
         let center_x = region_px.x + (region_px.width - w_px) / 2;
         let x_px = center_x.clamp(wa.left + 8, (wa.right - w_px - 8).max(wa.left + 8));
         let mut y_px = region_px.bottom() + dip_to_px(8.0, dpi);
@@ -390,8 +391,8 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>, dt: f32) {
             false,
         );
 
-        // Resolution + audio icons
-        let res_rect = UiRect::new(pill.right() + 8.0, panel.y, 64.0, panel.h);
+        // Resolution + audio icons (spaced cleanly before divider at pause_rect.x - 10)
+        let res_rect = UiRect::new(pill.right() + 8.0, panel.y, 72.0, panel.h);
         draw_text(
             &rt,
             ctx,
@@ -403,7 +404,7 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>, dt: f32) {
             false,
         );
 
-        let mut ax = res_rect.right() + 2.0;
+        let mut ax = res_rect.right() + 4.0;
         let ay = panel.y + (panel.h - 14.0) * 0.5;
         if sys_audio {
             icons.draw(&rt, ctx, IconName::SoundHigh, ax, ay, 14.0, theme::SUCCESS_TEXT, 1.65);
@@ -416,7 +417,7 @@ fn render_bar(hwnd: HWND, st: &mut BarState, pos: Option<POINT>, dt: f32) {
             icons.draw(&rt, ctx, IconName::SoundOff, ax, ay, 14.0, theme::TEXT_MUTED, 1.65);
         }
 
-        draw_divider_v(&rt, pause_rect.x - 8.0, panel.y + 11.0, panel.bottom() - 11.0);
+        draw_divider_v(&rt, pause_rect.x - 9.0, panel.y + 11.0, panel.bottom() - 11.0);
 
         // Pause / Resume button
         draw_button_smooth(
@@ -570,6 +571,18 @@ unsafe extern "system" fn bar_wnd_proc(
                     }
                 }
                 ensure_bar_pacer(hwnd, st);
+                return LRESULT(0);
+            }
+            WM_SETCURSOR => {
+                let id = if st.hovered.is_some() { IDC_HAND } else { IDC_SIZEALL };
+                if let Ok(cur) = LoadCursorW(None, id) {
+                    SetCursor(cur);
+                }
+                return LRESULT(1);
+            }
+            WM_CAPTURECHANGED => {
+                st.dragging = false;
+                st.pressed = None;
                 return LRESULT(0);
             }
             WM_NCDESTROY => {

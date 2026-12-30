@@ -33,11 +33,11 @@ use ssr_ui::win32_window::{module_handle, register_window_class};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
-use toast::{show_toast, ToastKind};
+use toast::{close_active_toast, show_toast, ToastKind};
 use tray::{
-    show_tray_menu, TrayIcon, TrayVisualState, MENU_ACTION_CAPTURE, MENU_ACTION_EXIT,
-    MENU_ACTION_OPEN_SCREENSHOTS, MENU_ACTION_OPEN_VIDEOS, MENU_ACTION_RECORD_FULLSCREEN,
-    MENU_ACTION_SETTINGS, WM_MENU_ACTION, WM_TRAY_CALLBACK,
+    close_tray_menu, show_tray_menu, TrayIcon, TrayVisualState, MENU_ACTION_CAPTURE,
+    MENU_ACTION_EXIT, MENU_ACTION_OPEN_SCREENSHOTS, MENU_ACTION_OPEN_VIDEOS,
+    MENU_ACTION_RECORD_FULLSCREEN, MENU_ACTION_SETTINGS, WM_MENU_ACTION, WM_TRAY_CALLBACK,
 };
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -181,6 +181,9 @@ impl AppController {
             return;
         }
         self.overlay_active = true;
+        // Close any open tray popup or toast before freezing the desktop image
+        close_tray_menu();
+        close_active_toast();
 
         let capture = capture_virtual_screen();
         let Ok((bounds, screen)) = capture else {
@@ -245,8 +248,9 @@ impl AppController {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "screenshot.png".to_string());
+                    // Pass ownerless HWND::default() because self.hwnd is HWND_MESSAGE
                     save_screenshot_dialog(
-                        self.hwnd,
+                        HWND::default(),
                         &default_name,
                         &self.settings.current.image_format,
                     )
@@ -298,7 +302,14 @@ impl AppController {
         self.settings_open = false;
 
         match outcome {
-            SettingsOutcome::Cancelled => {}
+            SettingsOutcome::Cancelled => {
+                // Keep in-memory postpone state synced if user postponed an update inside Settings
+                let refreshed = SettingsService::load_default();
+                self.settings.current.postponed_update_version =
+                    refreshed.current.postponed_update_version;
+                self.settings.current.postponed_update_until_utc =
+                    refreshed.current.postponed_update_until_utc;
+            }
             SettingsOutcome::Saved(updated) => {
                 let want_admin = updated.run_as_administrator;
                 self.settings.save(updated);
@@ -319,9 +330,6 @@ impl AppController {
                     let _ = DestroyWindow(self.hwnd);
                 }
                 return;
-            }
-            SettingsOutcome::RequestPostponeUpdate(tag) => {
-                self.settings.postpone_update(&tag, POSTPONE_THREE_DAYS_SECS);
             }
             SettingsOutcome::ExitForInstaller => unsafe {
                 let _ = DestroyWindow(self.hwnd);
@@ -440,13 +448,13 @@ impl AppController {
         drop(active.frame);
         drop(active.bar);
         active.recorder.cancel();
-        self.tray.set_state(TrayVisualState::Idle, "SeShotRec — Скриншот и запись экрана");
+        self.tray.set_state(TrayVisualState::Idle, "SeShotRec");
         trim_working_set();
     }
 
     fn on_finalize_done(&mut self) {
         self.finalizing = false;
-        self.tray.set_state(TrayVisualState::Idle, "SeShotRec — Скриншот и запись экрана");
+        self.tray.set_state(TrayVisualState::Idle, "SeShotRec");
 
         let res = FINALIZE_RESULT.lock().ok().and_then(|mut g| g.take());
         if let Some(outcome) = res {

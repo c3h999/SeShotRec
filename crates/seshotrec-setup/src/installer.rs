@@ -145,7 +145,7 @@ where
             &lnk,
             &installed_exe,
             &target_dir,
-            "SeShotRec — Скриншоты и запись экрана",
+            "SeShotRec",
         );
     }
     if options.create_start_menu_shortcut {
@@ -154,7 +154,7 @@ where
             &lnk,
             &installed_exe,
             &target_dir,
-            "SeShotRec — Скриншоты и запись экрана",
+            "SeShotRec",
         );
     }
 

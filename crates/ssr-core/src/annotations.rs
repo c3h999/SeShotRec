@@ -125,11 +125,16 @@ impl AnnotationItem {
 pub struct AnnotationHistory {
     items: Vec<AnnotationItem>,
     redo_stack: Vec<AnnotationItem>,
+    revision: u64,
 }
 
 impl AnnotationHistory {
     pub fn items(&self) -> &[AnnotationItem] {
         &self.items
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn can_undo(&self) -> bool {
@@ -143,11 +148,13 @@ impl AnnotationHistory {
     pub fn add(&mut self, item: AnnotationItem) {
         self.items.push(item);
         self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn undo(&mut self) -> bool {
         if let Some(last) = self.items.pop() {
             self.redo_stack.push(last);
+            self.revision = self.revision.wrapping_add(1);
             true
         } else {
             false
@@ -157,6 +164,7 @@ impl AnnotationHistory {
     pub fn redo(&mut self) -> bool {
         if let Some(item) = self.redo_stack.pop() {
             self.items.push(item);
+            self.revision = self.revision.wrapping_add(1);
             true
         } else {
             false
@@ -166,6 +174,7 @@ impl AnnotationHistory {
     pub fn clear(&mut self) {
         self.items.clear();
         self.redo_stack.clear();
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 

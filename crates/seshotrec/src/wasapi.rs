@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
@@ -254,11 +254,56 @@ unsafe fn capture_wasapi_inner(
     audio_client.Start().map_err(|e| e.to_string())?;
 
     let mut data_bytes: u64 = 0;
+    let mut written_frames: u64 = 0;
     let mut silence_buf: Vec<u8> = Vec::new();
+    let started_at = Instant::now();
+    let frame_bytes = block_align.max(1) as usize;
+    // In WASAPI loopback mode, Windows yields 0 packets whenever nothing is playing audio.
+    // Pad silence frames when wall-clock time leads captured frames by >40ms so audio stays
+    // locked to the video timeline and pause/resume segment concat always has a valid audio track.
+    let silence_pad_threshold = (sample_rate as u64 / 25).max(1);
+
+    let write_silence = |writer: &mut BufWriter<File>,
+                         silence_buf: &mut Vec<u8>,
+                         frames: u64,
+                         data_bytes: &mut u64,
+                         written_frames: &mut u64| {
+        let mut remaining = (frames as usize).saturating_mul(frame_bytes);
+        if remaining == 0 {
+            return;
+        }
+        let chunk_sz = remaining.min(65536);
+        if silence_buf.len() < chunk_sz {
+            silence_buf.resize(chunk_sz, 0);
+        }
+        while remaining > 0 {
+            let n = remaining.min(silence_buf.len());
+            if writer.write_all(&silence_buf[..n]).is_err() {
+                break;
+            }
+            *data_bytes += n as u64;
+            remaining -= n;
+        }
+        *written_frames += frames;
+    };
 
     while !stop_flag.load(Ordering::Relaxed) {
         let mut packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
         if packet_len == 0 {
+            if is_loopback {
+                let expected_frames =
+                    ((started_at.elapsed().as_secs_f64()) * (sample_rate as f64)) as u64;
+                if expected_frames > written_frames.saturating_add(silence_pad_threshold) {
+                    let gap = expected_frames - written_frames;
+                    write_silence(
+                        &mut writer,
+                        &mut silence_buf,
+                        gap,
+                        &mut data_bytes,
+                        &mut written_frames,
+                    );
+                }
+            }
             thread::sleep(Duration::from_millis(8));
             continue;
         }
@@ -275,7 +320,7 @@ unsafe fn capture_wasapi_inner(
                 break;
             }
 
-            let byte_count = (num_frames as usize) * (block_align as usize);
+            let byte_count = (num_frames as usize) * frame_bytes;
             if byte_count > 0 {
                 if (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
                     if silence_buf.len() < byte_count {
@@ -287,10 +332,24 @@ unsafe fn capture_wasapi_inner(
                     let _ = writer.write_all(slice);
                 }
                 data_bytes += byte_count as u64;
+                written_frames += num_frames as u64;
             }
 
             let _ = capture_client.ReleaseBuffer(num_frames);
             packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
+        }
+    }
+
+    if is_loopback {
+        let expected_frames = ((started_at.elapsed().as_secs_f64()) * (sample_rate as f64)) as u64;
+        if expected_frames > written_frames {
+            write_silence(
+                &mut writer,
+                &mut silence_buf,
+                expected_frames - written_frames,
+                &mut data_bytes,
+                &mut written_frames,
+            );
         }
     }
 

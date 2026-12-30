@@ -14,7 +14,9 @@ use crate::platform::{
 use crate::recorder::resolve_ffmpeg_path;
 use crate::wasapi::{enumerate_microphones, AudioDeviceInfo};
 use ssr_core::hotkeys::{format_hotkey, is_modifier_vk, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
-use ssr_core::settings::{to_wide_null, AppSettings, EncoderPreference, VideoQualityPreset};
+use ssr_core::settings::{
+    to_wide_null, AppSettings, EncoderPreference, SettingsService, VideoQualityPreset,
+};
 use ssr_core::updater::{check_for_update, SemVer, UpdateCheckResult, UpdateCheckStatus};
 use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext};
 use ssr_ui::iconoir::{IconCache, IconName};
@@ -41,14 +43,14 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN,
-    VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_MENU, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, SWP_NOZORDER,
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYDOWN, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_MINIMIZEBOX, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
+    SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA,
+    IDC_ARROW, IDC_HAND, SWP_NOZORDER, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
@@ -59,7 +61,6 @@ pub enum SettingsOutcome {
     Cancelled,
     Saved(AppSettings),
     RequestUninstall { remove_user_settings: bool },
-    RequestPostponeUpdate(String),
     ExitForInstaller,
 }
 
@@ -176,6 +177,9 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
 
     apply_dark_titlebar(hwnd);
     let dpi = window_dpi(hwnd);
+    // Fit cleanly inside the monitor work area even on 1366x768 or 150%/175% DPI scaling
+    let wa_h_dip = px_to_dip(wa.bottom - wa.top, dpi);
+    let h_dip = h_dip.min((wa_h_dip - 48.0).max(460.0));
     let cw_px = dip_to_px(w_dip, dpi);
     let ch_px = dip_to_px(h_dip, dpi);
 
@@ -189,8 +193,8 @@ pub fn show_settings_window(current: &AppSettings) -> SettingsOutcome {
         let _ = AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, dpi as u32);
         let win_w = wr.right - wr.left;
         let win_h = wr.bottom - wr.top;
-        let x = wa.left + (wa.right - wa.left - win_w) / 2;
-        let y = wa.top + (wa.bottom - wa.top - win_h) / 2;
+        let x = (wa.left + (wa.right - wa.left - win_w) / 2).max(wa.left);
+        let y = (wa.top + (wa.bottom - wa.top - win_h) / 2).max(wa.top);
         let _ = SetWindowPos(hwnd, None, x, y, win_w, win_h, SWP_NOZORDER);
     }
 
@@ -1051,6 +1055,45 @@ unsafe extern "system" fn settings_wnd_proc(
                 st.mark_anim();
                 return LRESULT(0);
             }
+            WM_SETCURSOR => {
+                let id = if st.hovered.is_some() || st.dragging_scrollbar {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
+                if let Ok(cur) = LoadCursorW(None, id) {
+                    SetCursor(cur);
+                }
+                return LRESULT(1);
+            }
+            WM_CAPTURECHANGED => {
+                if st.dragging_scrollbar || st.pressed.is_some() {
+                    st.dragging_scrollbar = false;
+                    st.pressed = None;
+                    st.dirty = true;
+                }
+                return LRESULT(0);
+            }
+            WM_KEYUP => {
+                // Windows often emits only WM_KEYUP (not WM_KEYDOWN) for PrintScreen (VK_SNAPSHOT)
+                let vk = wparam.0 as u32;
+                if vk == VK_SNAPSHOT.0 as u32 {
+                    if let Some(idx) = st.capturing_hotkey {
+                        let mut mods = 0u32;
+                        if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_CONTROL; }
+                        if (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_SHIFT; }
+                        if (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 { mods |= MOD_ALT; }
+                        if ((GetKeyState(VK_LWIN.0 as i32) | GetKeyState(VK_RWIN.0 as i32)) as u16 & 0x8000) != 0 { mods |= MOD_WIN; }
+                        let formatted = format_hotkey(mods, vk);
+                        if !formatted.is_empty() {
+                            *st.hotkey_mut(idx) = formatted;
+                            st.capturing_hotkey = None;
+                            st.dirty = true;
+                        }
+                        return LRESULT(0);
+                    }
+                }
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wparam.0 as u32;
                 if let Some(idx) = st.capturing_hotkey {
@@ -1110,7 +1153,11 @@ unsafe extern "system" fn settings_wnd_proc(
                                         return LRESULT(0);
                                     }
                                     UpdateDialogOutcome::Postpone => {
-                                        st.outcome = SettingsOutcome::RequestPostponeUpdate(tag);
+                                        // Persist postpone immediately and sync into draft so Cancel/Save won't overwrite it
+                                        let mut svc = SettingsService::load_default();
+                                        svc.postpone_update(&tag, 3 * 24 * 3600);
+                                        st.draft.postponed_update_version = svc.current.postponed_update_version;
+                                        st.draft.postponed_update_until_utc = svc.current.postponed_update_until_utc;
                                     }
                                     UpdateDialogOutcome::Closed => {}
                                 }
@@ -1149,6 +1196,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                 let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
                 if st.scrollbar_thumb.w > 0.0 && st.scrollbar_thumb.contains(x, y) {
+                    st.open_dropdown = None;
                     st.dragging_scrollbar = true;
                     st.scrollbar_drag_offset = y - st.scrollbar_thumb.y;
                     SetCapture(hwnd);

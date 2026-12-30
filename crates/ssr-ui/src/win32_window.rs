@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     HDC, HGDIOBJ,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -380,18 +380,25 @@ impl Drop for VsyncPacer {
 /// Opens the modern Windows folder picker dialog (`IFileOpenDialog` + `FOS_PICKFOLDERS`).
 pub fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let opts = dialog.GetOptions().ok()?;
-        let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-        let title_w = to_wide_null(title);
-        let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
-        dialog.Show(owner).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = pwstr.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(pwstr.0 as *const _));
-        path
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+        let result = (|| -> Option<PathBuf> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let opts = dialog.GetOptions().ok()?;
+            let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            let title_w = to_wide_null(title);
+            let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+            dialog.Show(owner).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = pwstr.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            path
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
     }
 }

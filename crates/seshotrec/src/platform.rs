@@ -9,17 +9,18 @@ use std::thread;
 use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HWND, RECT,
+    CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HWND, RECT,
 };
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
+    MonitorFromRect, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+    DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::{
@@ -144,6 +145,30 @@ pub fn primary_work_area() -> RECT {
         );
     }
     rc
+}
+
+/// Returns the work area of the monitor containing the majority of `region_px`
+/// (falls back to `primary_work_area()`). Ensures multi-monitor floating bars stay on the active screen.
+pub fn work_area_for_region(region_px: CaptureRegion) -> RECT {
+    let rc = RECT {
+        left: region_px.x,
+        top: region_px.y,
+        right: region_px.right(),
+        bottom: region_px.bottom(),
+    };
+    unsafe {
+        let hmon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return mi.rcWork;
+            }
+        }
+    }
+    primary_work_area()
 }
 
 /// Captures the entire virtual desktop into a single top-down BGRA32 buffer (zero duplicate copies).
@@ -326,12 +351,15 @@ unsafe fn set_clipboard_bytes(format: u32, data: &[u8]) -> Result<(), String> {
         GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|e| format!("GlobalAlloc: {e}"))?;
     let ptr = GlobalLock(hglobal);
     if ptr.is_null() {
+        let _ = GlobalFree(hglobal);
         return Err("GlobalLock returned null".to_string());
     }
     std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
     let _ = GlobalUnlock(hglobal);
-    SetClipboardData(format, HANDLE(hglobal.0))
-        .map_err(|e| format!("SetClipboardData: {e}"))?;
+    if let Err(e) = SetClipboardData(format, HANDLE(hglobal.0)) {
+        let _ = GlobalFree(hglobal);
+        return Err(format!("SetClipboardData: {e}"));
+    }
     Ok(())
 }
 
@@ -357,40 +385,48 @@ where
 /// Modern Windows Save As dialog (`IFileSaveDialog`) for screenshots when QuickSave is off.
 pub fn save_screenshot_dialog(owner: HWND, default_name: &str, default_ext: &str) -> Option<PathBuf> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileSaveDialog =
-            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let opts = dialog.GetOptions().ok()?;
-        let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM);
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+        let result = (|| -> Option<PathBuf> {
+            let dialog: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let opts = dialog.GetOptions().ok()?;
+            let _ = dialog.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM);
 
-        let png_name = to_wide_null("PNG изображение (*.png)");
-        let png_spec = to_wide_null("*.png");
-        let jpg_name = to_wide_null("JPEG изображение (*.jpg)");
-        let jpg_spec = to_wide_null("*.jpg");
-        let filters = [
-            COMDLG_FILTERSPEC {
-                pszName: PCWSTR(png_name.as_ptr()),
-                pszSpec: PCWSTR(png_spec.as_ptr()),
-            },
-            COMDLG_FILTERSPEC {
-                pszName: PCWSTR(jpg_name.as_ptr()),
-                pszSpec: PCWSTR(jpg_spec.as_ptr()),
-            },
-        ];
-        let _ = dialog.SetFileTypes(&filters);
-        let is_jpg = default_ext.eq_ignore_ascii_case("jpg") || default_ext.eq_ignore_ascii_case("jpeg");
-        let _ = dialog.SetFileTypeIndex(if is_jpg { 2 } else { 1 });
-        let ext_w = to_wide_null(if is_jpg { "jpg" } else { "png" });
-        let _ = dialog.SetDefaultExtension(PCWSTR(ext_w.as_ptr()));
-        let fname_w = to_wide_null(default_name);
-        let _ = dialog.SetFileName(PCWSTR(fname_w.as_ptr()));
+            let png_name = to_wide_null("PNG изображение (*.png)");
+            let png_spec = to_wide_null("*.png");
+            let jpg_name = to_wide_null("JPEG изображение (*.jpg)");
+            let jpg_spec = to_wide_null("*.jpg");
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(png_name.as_ptr()),
+                    pszSpec: PCWSTR(png_spec.as_ptr()),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(jpg_name.as_ptr()),
+                    pszSpec: PCWSTR(jpg_spec.as_ptr()),
+                },
+            ];
+            let _ = dialog.SetFileTypes(&filters);
+            let is_jpg =
+                default_ext.eq_ignore_ascii_case("jpg") || default_ext.eq_ignore_ascii_case("jpeg");
+            let _ = dialog.SetFileTypeIndex(if is_jpg { 2 } else { 1 });
+            let ext_w = to_wide_null(if is_jpg { "jpg" } else { "png" });
+            let _ = dialog.SetDefaultExtension(PCWSTR(ext_w.as_ptr()));
+            let fname_w = to_wide_null(default_name);
+            let _ = dialog.SetFileName(PCWSTR(fname_w.as_ptr()));
 
-        dialog.Show(owner).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = pwstr.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(pwstr.0 as *const _));
-        path
+            dialog.Show(owner).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = pwstr.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            path
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
     }
 }
 
@@ -398,27 +434,34 @@ pub fn save_screenshot_dialog(owner: HWND, default_name: &str, default_ext: &str
 pub fn pick_ffmpeg_exe_dialog(owner: HWND) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog};
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let opts = dialog.GetOptions().ok()?;
-        let _ = dialog.SetOptions(opts | FOS_FORCEFILESYSTEM);
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+        let result = (|| -> Option<PathBuf> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let opts = dialog.GetOptions().ok()?;
+            let _ = dialog.SetOptions(opts | FOS_FORCEFILESYSTEM);
 
-        let title_w = to_wide_null("Укажите ffmpeg.exe");
-        let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
-        let exe_name = to_wide_null("FFmpeg (ffmpeg.exe)");
-        let exe_spec = to_wide_null("ffmpeg.exe;*.exe");
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(exe_name.as_ptr()),
-            pszSpec: PCWSTR(exe_spec.as_ptr()),
-        }];
-        let _ = dialog.SetFileTypes(&filters);
+            let title_w = to_wide_null("Укажите ffmpeg.exe");
+            let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+            let exe_name = to_wide_null("FFmpeg (ffmpeg.exe)");
+            let exe_spec = to_wide_null("ffmpeg.exe;*.exe");
+            let filters = [COMDLG_FILTERSPEC {
+                pszName: PCWSTR(exe_name.as_ptr()),
+                pszSpec: PCWSTR(exe_spec.as_ptr()),
+            }];
+            let _ = dialog.SetFileTypes(&filters);
 
-        dialog.Show(owner).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = pwstr.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(pwstr.0 as *const _));
-        path
+            dialog.Show(owner).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = pwstr.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            path
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
     }
 }
