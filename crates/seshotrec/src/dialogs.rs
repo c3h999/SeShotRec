@@ -3,9 +3,12 @@
 use crate::platform::primary_work_area;
 use ssr_core::settings::to_wide_null;
 use ssr_core::updater::{
-    download_installer, launch_installer, open_release_page, ReleaseUpdateInfo, SemVer,
+    apply_in_place_update, download_installer, download_portable_update, launch_installer,
+    open_release_page, ReleaseUpdateInfo, SemVer,
 };
-use ssr_ui::d2d::{create_bitmap_from_bgra, decode_png_to_premul_bgra, D2dContext};
+use ssr_ui::d2d::{
+    create_bitmap_from_bgra, decode_png_to_premul_bgra, set_layout_alignment, D2dContext,
+};
 use ssr_ui::iconoir::{IconCache, IconName};
 use ssr_ui::theme;
 use ssr_ui::widgets::{
@@ -23,18 +26,22 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    ID2D1Bitmap, ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, SWP_NOZORDER,
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_SYSMENU,
+    SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WS_CAPTION, WS_EX_APPWINDOW, WS_SYSMENU,
 };
 
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
@@ -332,10 +339,21 @@ struct UpdateState {
 
     info: ReleaseUpdateInfo,
     downloading: bool,
+    using_direct_update: bool,
     progress: Arc<AtomicU32>,
     dl_result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     status_text: String,
     is_error: bool,
+
+    notes_scroll_y: f32,
+    notes_target_scroll_y: f32,
+    notes_max_scroll: f32,
+    notes_viewport: UiRect,
+    notes_sb_track: UiRect,
+    notes_sb_thumb: UiRect,
+    scrollbar_hovered: bool,
+    dragging_scrollbar: bool,
+    scrollbar_drag_offset: f32,
 
     github_rect: UiRect,
     postpone_rect: UiRect,
@@ -417,10 +435,20 @@ pub fn show_update_available_dialog(info: ReleaseUpdateInfo) -> UpdateDialogOutc
         h_dip,
         info,
         downloading: false,
+        using_direct_update: false,
         progress: Arc::new(AtomicU32::new(0)),
         dl_result: Arc::new(Mutex::new(None)),
         status_text: String::new(),
         is_error: false,
+        notes_scroll_y: 0.0,
+        notes_target_scroll_y: 0.0,
+        notes_max_scroll: 0.0,
+        notes_viewport: UiRect::default(),
+        notes_sb_track: UiRect::default(),
+        notes_sb_thumb: UiRect::default(),
+        scrollbar_hovered: false,
+        dragging_scrollbar: false,
+        scrollbar_drag_offset: 0.0,
         github_rect: UiRect::new(22.0, btn_y, 112.0, 34.0),
         postpone_rect: UiRect::new(w_dip - 22.0 - 122.0 - 10.0 - 112.0, btn_y, 112.0, 34.0),
         update_rect: UiRect::new(w_dip - 22.0 - 122.0, btn_y, 122.0, 34.0),
@@ -447,6 +475,15 @@ pub fn show_update_available_dialog(info: ReleaseUpdateInfo) -> UpdateDialogOutc
             |dt| {
                 let st = &mut *ptr;
                 let mut active = st.smooth.step(st.hovered, st.pressed, dt);
+                let (ns, sm) = exp_approach(
+                    st.notes_scroll_y,
+                    st.notes_target_scroll_y,
+                    22.0,
+                    dt,
+                    0.25,
+                );
+                st.notes_scroll_y = ns;
+                active |= sm;
                 if st.downloading {
                     let target = (st.progress.load(Ordering::Relaxed) as f32) / 1000.0;
                     let (np, mp) = exp_approach(st.display_pct, target, 14.0, dt, 0.002);
@@ -473,15 +510,24 @@ impl UpdateState {
     }
 
     fn start_download(&mut self, hwnd: HWND) {
-        if self.downloading { return; }
-        if self.info.installer_download_url.is_none() {
+        if self.downloading {
+            return;
+        }
+        if !self.info.has_any_download() {
             open_release_page(Some(&self.info.html_url));
             return;
         }
+        let direct = self.info.has_direct_update();
         self.downloading = true;
+        self.using_direct_update = direct;
         self.is_error = false;
-        self.status_text = "Загрузка установщика…".to_string();
+        self.status_text = if direct {
+            "Загрузка обновления…".to_string()
+        } else {
+            "Загрузка установщика…".to_string()
+        };
         self.progress.store(0, Ordering::Relaxed);
+        self.display_pct = 0.0;
 
         let info = self.info.clone();
         let prog = self.progress.clone();
@@ -489,17 +535,32 @@ impl UpdateState {
         let hwnd_raw = hwnd.0 as isize;
 
         thread::spawn(move || {
-            let res = download_installer(&info, |pct| {
+            let on_prog = |pct: f64| {
                 prog.store((pct * 10.0) as u32, Ordering::Relaxed);
                 unsafe {
-                    let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_DL_PROGRESS, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_DL_PROGRESS,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
-            });
+            };
+            let res = if direct {
+                download_portable_update(&info, on_prog)
+            } else {
+                download_installer(&info, on_prog)
+            };
             if let Ok(mut g) = res_slot.lock() {
                 *g = Some(res);
             }
             unsafe {
-                let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_DL_FINISHED, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_DL_FINISHED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         });
     }
@@ -536,7 +597,7 @@ impl UpdateState {
             draw_text(&rt, &self.ctx, p2, &self.info.tag_name, &self.ctx.font_11, theme::SUCCESS_TEXT, true, false);
             draw_divider_h(&rt, 0.0, self.w_dip, header_h - 0.5);
 
-            // Body: "Что нового" card
+            // Body: "Что нового" card (scrollable)
             let notes_card = UiRect::new(22.0, header_h + 18.0, self.w_dip - 44.0, 168.0);
             draw_card(&rt, notes_card);
             draw_text(&rt, &self.ctx, UiRect::new(notes_card.x + 16.0, notes_card.y + 12.0, 200.0, 20.0), "Что нового", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
@@ -545,7 +606,61 @@ impl UpdateState {
             } else {
                 &self.info.release_notes
             };
-            draw_text(&rt, &self.ctx, UiRect::new(notes_card.x + 16.0, notes_card.y + 38.0, notes_card.w - 32.0, notes_card.h - 48.0), notes, &self.ctx.font_12, theme::TEXT_SECONDARY, false, true);
+            let viewport = UiRect::new(
+                notes_card.x + 16.0,
+                notes_card.y + 36.0,
+                notes_card.w - 36.0,
+                notes_card.h - 46.0,
+            );
+            self.notes_viewport = viewport;
+
+            if let Ok(layout) = self.ctx.create_text_layout(notes, &self.ctx.font_12, viewport.w, 10000.0, true) {
+                set_layout_alignment(&layout, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                let content_h = if layout.GetMetrics(&mut metrics).is_ok() {
+                    metrics.height + 6.0
+                } else {
+                    viewport.h
+                };
+                self.notes_max_scroll = (content_h - viewport.h).max(0.0);
+                self.notes_target_scroll_y = self.notes_target_scroll_y.clamp(0.0, self.notes_max_scroll);
+                self.notes_scroll_y = self.notes_scroll_y.clamp(0.0, self.notes_max_scroll);
+
+                rt.PushAxisAlignedClip(&viewport.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                if let Ok(brush) = rt.CreateSolidColorBrush(&theme::TEXT_SECONDARY, None) {
+                    rt.DrawTextLayout(
+                        D2D_POINT_2F {
+                            x: viewport.x,
+                            y: viewport.y - self.notes_scroll_y,
+                        },
+                        &layout,
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                }
+                rt.PopAxisAlignedClip();
+
+                if self.notes_max_scroll > 0.5 {
+                    let track = UiRect::new(notes_card.right() - 12.0, viewport.y, 5.0, viewport.h);
+                    let ratio = (viewport.h / content_h).clamp(0.18, 1.0);
+                    let thumb_h = (track.h * ratio).max(24.0);
+                    let frac = (self.notes_scroll_y / self.notes_max_scroll).clamp(0.0, 1.0);
+                    let thumb_y = track.y + frac * (track.h - thumb_h);
+                    let thumb = UiRect::new(track.x, thumb_y, track.w, thumb_h);
+                    self.notes_sb_track = track;
+                    self.notes_sb_thumb = thumb;
+
+                    let sb_col = if self.dragging_scrollbar || self.scrollbar_hovered {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::PANEL_BORDER
+                    };
+                    fill_rounded_rect(&rt, thumb, 2.5, sb_col);
+                } else {
+                    self.notes_sb_track = UiRect::default();
+                    self.notes_sb_thumb = UiRect::default();
+                }
+            }
 
             // Download progress or error banner
             let pct = self.display_pct;
@@ -579,6 +694,7 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut UpdateState;
     if !ptr.is_null() {
         let mut destroy_win = false;
+        let mut capture_op: Option<bool> = None;
         let mut handled: Option<LRESULT> = None;
         {
             let st = &mut *ptr;
@@ -599,16 +715,23 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                     let res = st.dl_result.lock().ok().and_then(|mut g| g.take());
                     if let Some(r) = res {
                         match r {
-                            Ok(path) => match launch_installer(&path) {
-                                Ok(()) => {
-                                    st.outcome = UpdateDialogOutcome::LaunchedInstaller;
-                                    destroy_win = true;
+                            Ok(path) => {
+                                let apply_res = if st.using_direct_update {
+                                    apply_in_place_update(&path, &st.info.tag_name)
+                                } else {
+                                    launch_installer(&path)
+                                };
+                                match apply_res {
+                                    Ok(()) => {
+                                        st.outcome = UpdateDialogOutcome::LaunchedInstaller;
+                                        destroy_win = true;
+                                    }
+                                    Err(e) => {
+                                        st.is_error = true;
+                                        st.status_text = e;
+                                    }
                                 }
-                                Err(e) => {
-                                    st.is_error = true;
-                                    st.status_text = e;
-                                }
-                            },
+                            }
                             Err(e) => {
                                 st.is_error = true;
                                 st.status_text = e;
@@ -618,6 +741,17 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                     st.dirty = true;
                     handled = Some(LRESULT(0));
                 }
+                WM_MOUSEWHEEL => {
+                    if st.notes_max_scroll > 0.5 {
+                        let delta = ((wparam.0 >> 16) as u16 as i16) as f32;
+                        let step = -(delta / 120.0) * 38.0;
+                        st.notes_target_scroll_y =
+                            (st.notes_target_scroll_y + step).clamp(0.0, st.notes_max_scroll);
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    }
+                    handled = Some(LRESULT(0));
+                }
                 WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 && !st.downloading => {
                     destroy_win = true;
                     handled = Some(LRESULT(0));
@@ -625,40 +759,81 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 WM_MOUSEMOVE => {
                     let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                     let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                    let h = st.hit(x, y);
-                    if h != st.hovered {
-                        st.hovered = h;
-                        st.needs_anim = true;
+                    if st.dragging_scrollbar && st.notes_max_scroll > 0.5 {
+                        let avail = (st.notes_sb_track.h - st.notes_sb_thumb.h).max(1.0);
+                        let rel = (y - st.notes_sb_track.y - st.scrollbar_drag_offset).clamp(0.0, avail);
+                        let new_scroll = (rel / avail) * st.notes_max_scroll;
+                        st.notes_scroll_y = new_scroll;
+                        st.notes_target_scroll_y = new_scroll;
                         st.dirty = true;
+                    } else {
+                        let sb_hit = st.notes_max_scroll > 0.5
+                            && st.notes_sb_thumb.inset(-4.0).contains(x, y);
+                        if sb_hit != st.scrollbar_hovered {
+                            st.scrollbar_hovered = sb_hit;
+                            st.dirty = true;
+                        }
+                        let h = st.hit(x, y);
+                        if h != st.hovered {
+                            st.hovered = h;
+                            st.needs_anim = true;
+                            st.dirty = true;
+                        }
                     }
                     handled = Some(LRESULT(0));
                 }
                 WM_LBUTTONDOWN => {
                     let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                     let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                    st.pressed = st.hit(x, y);
-                    st.needs_anim = true;
-                    st.dirty = true;
+                    if st.notes_max_scroll > 0.5 && st.notes_sb_thumb.inset(-4.0).contains(x, y) {
+                        st.dragging_scrollbar = true;
+                        st.scrollbar_drag_offset = y - st.notes_sb_thumb.y;
+                        capture_op = Some(true);
+                        st.dirty = true;
+                    } else if st.notes_max_scroll > 0.5 && st.notes_sb_track.inset(-4.0).contains(x, y) {
+                        let avail = (st.notes_sb_track.h - st.notes_sb_thumb.h).max(1.0);
+                        let rel = (y - st.notes_sb_track.y - st.notes_sb_thumb.h * 0.5).clamp(0.0, avail);
+                        st.notes_target_scroll_y = (rel / avail) * st.notes_max_scroll;
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    } else {
+                        st.pressed = st.hit(x, y);
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    }
                     handled = Some(LRESULT(0));
                 }
                 WM_LBUTTONUP => {
                     let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
                     let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
-                    if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
-                        if p == h {
-                            match h {
-                                UpdHit::OpenGithub => open_release_page(Some(&st.info.html_url)),
-                                UpdHit::Postpone if !st.downloading => {
-                                    st.outcome = UpdateDialogOutcome::Postpone;
-                                    destroy_win = true;
+                    if st.dragging_scrollbar {
+                        st.dragging_scrollbar = false;
+                        capture_op = Some(false);
+                        st.dirty = true;
+                    } else {
+                        if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
+                            if p == h {
+                                match h {
+                                    UpdHit::OpenGithub => open_release_page(Some(&st.info.html_url)),
+                                    UpdHit::Postpone if !st.downloading => {
+                                        st.outcome = UpdateDialogOutcome::Postpone;
+                                        destroy_win = true;
+                                    }
+                                    UpdHit::UpdateNow if !st.downloading => st.start_download(hwnd),
+                                    _ => {}
                                 }
-                                UpdHit::UpdateNow if !st.downloading => st.start_download(hwnd),
-                                _ => {}
                             }
                         }
+                        st.needs_anim = true;
+                        st.dirty = true;
                     }
-                    st.needs_anim = true;
-                    st.dirty = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_CAPTURECHANGED => {
+                    if st.dragging_scrollbar {
+                        st.dragging_scrollbar = false;
+                        st.dirty = true;
+                    }
                     handled = Some(LRESULT(0));
                 }
                 WM_CLOSE => {
@@ -670,6 +845,13 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                     handled = Some(LRESULT(0));
                 }
                 _ => {}
+            }
+        }
+        if let Some(cap) = capture_op {
+            if cap {
+                let _ = SetCapture(hwnd);
+            } else {
+                let _ = ReleaseCapture();
             }
         }
         if destroy_win {

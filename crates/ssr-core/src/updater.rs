@@ -1,4 +1,5 @@
 use crate::settings::to_wide_null;
+use crate::uninstaller::UNINSTALL_REGISTRY_PATH;
 use crate::APP_VERSION;
 use serde_json::Value;
 use std::ffi::c_void;
@@ -6,6 +7,8 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
@@ -14,6 +17,10 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
     WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD,
+    REG_SZ,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -75,9 +82,22 @@ pub struct ReleaseUpdateInfo {
     pub release_title: String,
     pub release_notes: String,
     pub html_url: String,
+    pub portable_download_url: Option<String>,
+    pub portable_file_name: Option<String>,
+    pub portable_size_bytes: u64,
     pub installer_download_url: Option<String>,
     pub installer_file_name: Option<String>,
     pub installer_size_bytes: u64,
+}
+
+impl ReleaseUpdateInfo {
+    pub fn has_direct_update(&self) -> bool {
+        self.portable_download_url.is_some()
+    }
+
+    pub fn has_any_download(&self) -> bool {
+        self.portable_download_url.is_some() || self.installer_download_url.is_some()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +194,9 @@ pub fn parse_latest_release_json(json: &str) -> Option<ReleaseUpdateInfo> {
         RELEASES_PAGE_FALLBACK_URL.to_string()
     };
 
+    let mut portable_url = None;
+    let mut portable_name = None;
+    let mut portable_size = 0u64;
     let mut installer_url = None;
     let mut installer_name = None;
     let mut installer_size = 0u64;
@@ -187,15 +210,24 @@ pub fn parse_latest_release_json(json: &str) -> Option<ReleaseUpdateInfo> {
                 .unwrap_or("");
             let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
 
+            if !is_trusted_release_url(dl_url) {
+                continue;
+            }
             let lower = name.to_ascii_lowercase();
-            if lower.starts_with("seshotrec-setup-")
+            if portable_url.is_none()
+                && lower.starts_with("seshotrec-portable-")
                 && lower.ends_with(".exe")
-                && is_trusted_release_url(dl_url)
+            {
+                portable_url = Some(dl_url.to_string());
+                portable_name = Some(name.to_string());
+                portable_size = size;
+            } else if installer_url.is_none()
+                && lower.starts_with("seshotrec-setup-")
+                && lower.ends_with(".exe")
             {
                 installer_url = Some(dl_url.to_string());
                 installer_name = Some(name.to_string());
                 installer_size = size;
-                break;
             }
         }
     }
@@ -206,6 +238,9 @@ pub fn parse_latest_release_json(json: &str) -> Option<ReleaseUpdateInfo> {
         release_title,
         release_notes,
         html_url,
+        portable_download_url: portable_url,
+        portable_file_name: portable_name,
+        portable_size_bytes: portable_size,
         installer_download_url: installer_url,
         installer_file_name: installer_name,
         installer_size_bytes: installer_size,
@@ -278,29 +313,34 @@ pub fn check_for_update() -> UpdateCheckResult {
     }
 }
 
-pub fn download_installer<F>(update: &ReleaseUpdateInfo, mut on_progress: F) -> Result<PathBuf, String>
+pub const UPDATED_FROM_ARG: &str = "--updated-from";
+pub const UPDATED_VERSION_ARG: &str = "--updated-version";
+
+fn download_release_binary<F>(
+    url: &str,
+    file_name: Option<&str>,
+    tag_name: &str,
+    expected_size: u64,
+    on_progress: &mut F,
+) -> Result<PathBuf, String>
 where
     F: FnMut(f64),
 {
-    let url = update
-        .installer_download_url
-        .as_deref()
-        .filter(|u| is_trusted_release_url(u))
-        .ok_or_else(|| "Ссылка на установщик не прошла проверку безопасности.".to_string())?;
+    if !is_trusted_release_url(url) {
+        return Err("Ссылка на файл обновления не прошла проверку безопасности.".to_string());
+    }
 
-    let safe_name = sanitize_installer_filename(update.installer_file_name.as_deref(), &update.tag_name);
+    let safe_name = sanitize_installer_filename(file_name, tag_name);
     let update_dir = std::env::temp_dir().join("SeShotRec_Updates");
     fs::create_dir_all(&update_dir).map_err(|e| e.to_string())?;
 
     let final_path = update_dir.join(safe_name);
-    let part_path = update_dir.join(format!("{}.part", final_path.file_name().unwrap().to_string_lossy()));
+    let part_path = update_dir.join(format!(
+        "{}.part",
+        final_path.file_name().unwrap().to_string_lossy()
+    ));
 
-    let res = winhttp_download_to_file(
-        url,
-        &part_path,
-        update.installer_size_bytes,
-        &mut on_progress,
-    );
+    let res = winhttp_download_to_file(url, &part_path, expected_size, on_progress);
 
     if let Err(err) = res {
         let _ = fs::remove_file(&part_path);
@@ -318,6 +358,184 @@ where
     }
     on_progress(100.0);
     Ok(final_path)
+}
+
+pub fn download_portable_update<F>(
+    update: &ReleaseUpdateInfo,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(f64),
+{
+    let url = update
+        .portable_download_url
+        .as_deref()
+        .ok_or_else(|| "В релизе отсутствует файл для быстрого обновления.".to_string())?;
+    download_release_binary(
+        url,
+        update.portable_file_name.as_deref(),
+        &update.tag_name,
+        update.portable_size_bytes,
+        &mut on_progress,
+    )
+}
+
+pub fn download_installer<F>(update: &ReleaseUpdateInfo, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(f64),
+{
+    let url = update
+        .installer_download_url
+        .as_deref()
+        .ok_or_else(|| "Ссылка на установщик не прошла проверку безопасности.".to_string())?;
+    download_release_binary(
+        url,
+        update.installer_file_name.as_deref(),
+        &update.tag_name,
+        update.installer_size_bytes,
+        &mut on_progress,
+    )
+}
+
+/// Replaces the currently running executable in-place (keeping its exact directory and drive),
+/// updates the Uninstall registry metadata if already registered, and launches the new binary.
+pub fn apply_in_place_update(downloaded_exe: &Path, new_version_tag: &str) -> Result<(), String> {
+    validate_downloaded_executable(downloaded_exe)?;
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Не удалось определить путь текущей программы: {e}"))?;
+    let install_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Не удалось определить папку установки.".to_string())?;
+    let exe_name = current_exe
+        .file_name()
+        .ok_or_else(|| "Некорректное имя исполняемого файла.".to_string())?
+        .to_string_lossy();
+    let old_exe = install_dir.join(format!("{exe_name}.old"));
+
+    if old_exe.exists() {
+        let _ = fs::remove_file(&old_exe);
+    }
+
+    // Windows allows renaming a running executable even while it is executing.
+    fs::rename(&current_exe, &old_exe).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            "Нет прав на обновление в этой папке. Запустите SeShotRec от имени администратора."
+                .to_string()
+        } else {
+            format!("Не удалось подготовить замену файла: {e}")
+        }
+    })?;
+
+    // Copy works reliably across different drives (e.g. %Temp% on C:\ -> D:\SeShotRec).
+    if let Err(copy_err) = fs::copy(downloaded_exe, &current_exe) {
+        let _ = fs::rename(&old_exe, &current_exe);
+        return Err(format!(
+            "Не удалось записать обновлённый файл (изменения отменены): {copy_err}"
+        ));
+    }
+
+    let _ = fs::remove_file(downloaded_exe);
+
+    update_registered_install_metadata(install_dir, &current_exe, new_version_tag);
+
+    Command::new(&current_exe)
+        .args([
+            UPDATED_FROM_ARG,
+            &old_exe.to_string_lossy(),
+            UPDATED_VERSION_ARG,
+            new_version_tag,
+        ])
+        .spawn()
+        .map_err(|e| format!("Обновление записано, но не удалось перезапустить SeShotRec: {e}"))?;
+
+    Ok(())
+}
+
+/// Safely removes the `.old` backup left behind by an in-place update once the previous process exits.
+/// Strictly requires that `old_path` ends with `.old` and resides in the same folder as `current_exe`.
+pub fn cleanup_old_executable(old_path: &Path) -> bool {
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return false;
+    };
+    if !is_valid_old_backup_path(&cur_exe, old_path) {
+        return false;
+    }
+    for _ in 0..25 {
+        if !old_path.exists() {
+            return true;
+        }
+        if fs::remove_file(old_path).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    !old_path.exists()
+}
+
+fn is_valid_old_backup_path(current_exe: &Path, candidate: &Path) -> bool {
+    let Some(cur_dir) = current_exe.parent() else {
+        return false;
+    };
+    let Some(cand_dir) = candidate.parent() else {
+        return false;
+    };
+    if !cur_dir
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&cand_dir.to_string_lossy())
+    {
+        return false;
+    }
+    let Some(name) = candidate.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) else {
+        return false;
+    };
+    name.ends_with(".exe.old")
+}
+
+/// If SeShotRec is already registered in HKCU Uninstall, keep its DisplayVersion & InstallLocation accurate.
+fn update_registered_install_metadata(install_dir: &Path, exe_path: &Path, new_version_tag: &str) {
+    let clean_ver = new_version_tag
+        .trim()
+        .trim_start_matches(['v', 'V']);
+    let bytes = fs::metadata(exe_path).map(|m| m.len()).unwrap_or(1_000_000);
+    let size_kb = ((bytes / 1024).max(1)) as u32;
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = to_wide_null(UNINSTALL_REGISTRY_PATH);
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return;
+        }
+
+        let set_sz = |name: &str, val: &str| {
+            let n = to_wide_null(name);
+            let v = to_wide_null(val);
+            let b = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+            let _ = RegSetValueExW(hkey, PCWSTR(n.as_ptr()), 0, REG_SZ, Some(b));
+        };
+        let set_dw = |name: &str, val: u32| {
+            let n = to_wide_null(name);
+            let _ = RegSetValueExW(hkey, PCWSTR(n.as_ptr()), 0, REG_DWORD, Some(&val.to_le_bytes()));
+        };
+
+        let exe_s = exe_path.to_string_lossy();
+        if !clean_ver.is_empty() {
+            set_sz("DisplayVersion", clean_ver);
+        }
+        set_sz("InstallLocation", &install_dir.to_string_lossy());
+        set_sz("DisplayIcon", &format!("\"{exe_s}\",0"));
+        set_sz("UninstallString", &format!("\"{exe_s}\" --uninstall"));
+        set_dw("EstimatedSize", size_kb);
+        let _ = RegCloseKey(hkey);
+    }
 }
 
 pub fn validate_downloaded_executable(path: &Path) -> Result<(), String> {
@@ -713,10 +931,24 @@ mod tests {
         let info = parse_latest_release_json(json).unwrap();
         assert_eq!(info.version, SemVer::new(2, 1, 0));
         assert_eq!(
+            info.portable_file_name.as_deref(),
+            Some("SeShotRec-Portable-2.1.0-win-x64.exe")
+        );
+        assert_eq!(info.portable_size_bytes, 3_000_000);
+        assert_eq!(
             info.installer_file_name.as_deref(),
             Some("SeShotRec-Setup-2.1.0-win-x64.exe")
         );
         assert_eq!(info.installer_size_bytes, 4_200_000);
+    }
+
+    #[test]
+    fn old_backup_cleanup_validates_same_dir_and_suffix() {
+        let cur = Path::new(r"D:\SeShotRec\SeShotRec.exe");
+        assert!(is_valid_old_backup_path(cur, Path::new(r"D:\SeShotRec\SeShotRec.exe.old")));
+        assert!(!is_valid_old_backup_path(cur, Path::new(r"D:\SeShotRec\SeShotRec.exe")));
+        assert!(!is_valid_old_backup_path(cur, Path::new(r"C:\Windows\notepad.exe.old")));
+        assert!(!is_valid_old_backup_path(cur, Path::new(r"D:\SeShotRec\settings.json")));
     }
 
     #[test]

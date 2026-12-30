@@ -28,7 +28,10 @@ use ssr_core::image_export::save_frame_to_file;
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::{to_wide_null, SettingsService};
 use ssr_core::uninstaller::perform_uninstall;
-use ssr_core::updater::{check_for_update, ReleaseUpdateInfo, UpdateCheckStatus};
+use ssr_core::updater::{
+    check_for_update, cleanup_old_executable, ReleaseUpdateInfo, UpdateCheckStatus,
+    UPDATED_FROM_ARG, UPDATED_VERSION_ARG,
+};
 use ssr_ui::win32_window::{module_handle, register_window_class};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -567,6 +570,12 @@ fn drain_deferred_tasks(cell: &RefCell<AppController>) {
     }
 }
 
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find(|w| w[0].eq_ignore_ascii_case(flag))
+        .map(|w| w[1].clone())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a.eq_ignore_ascii_case("--uninstall")) {
@@ -575,6 +584,9 @@ fn main() {
         }
         return;
     }
+
+    let updated_from = arg_value(&args, UPDATED_FROM_ARG).map(PathBuf::from);
+    let updated_version = arg_value(&args, UPDATED_VERSION_ARG);
 
     let settings = SettingsService::load_default();
     let is_elevated_restart = args
@@ -589,9 +601,26 @@ fn main() {
         return;
     }
 
-    let Some(_guard) = SingleInstanceGuard::acquire() else {
+    // After an in-place update the previous process is exiting; wait briefly for its mutex to release.
+    let mut guard = SingleInstanceGuard::acquire();
+    if guard.is_none() && updated_from.is_some() {
+        for _ in 0..50 {
+            thread::sleep(std::time::Duration::from_millis(100));
+            guard = SingleInstanceGuard::acquire();
+            if guard.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(_guard) = guard else {
         return;
     };
+
+    if let Some(old_path) = updated_from {
+        thread::spawn(move || {
+            cleanup_old_executable(&old_path);
+        });
+    }
 
     cleanup_orphaned_temp_dirs();
 
@@ -617,6 +646,7 @@ fn main() {
         Err(_) => return,
     };
 
+    let show_updated_toast = settings.current.show_notifications;
     let tray = TrayIcon::new(hwnd);
     let ctrl = Box::new(RefCell::new(AppController {
         hwnd,
@@ -630,6 +660,17 @@ fn main() {
         deferred_tasks: VecDeque::new(),
     }));
     ctrl.borrow_mut().register_hotkeys();
+
+    if let Some(ver) = updated_version {
+        if show_updated_toast {
+            show_toast(
+                ToastKind::Success,
+                "SeShotRec обновлён",
+                &format!("Установлена версия {ver}"),
+                None,
+            );
+        }
+    }
 
     let ptr: *const RefCell<AppController> = &*ctrl;
     unsafe {

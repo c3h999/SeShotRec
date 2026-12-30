@@ -5,7 +5,7 @@ use ssr_core::settings::{
     apply_autostart_for_exe, is_autostart_enabled_in_registry, sync_autostart_into_user_settings,
     to_wide_null,
 };
-use ssr_core::uninstaller::UNINSTALL_REGISTRY_PATH;
+use ssr_core::uninstaller::{get_registered_install_location, UNINSTALL_REGISTRY_PATH};
 use ssr_core::APP_VERSION;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
@@ -40,8 +40,11 @@ pub struct InstallOptions {
 
 impl Default for InstallOptions {
     fn default() -> Self {
+        let remembered_dir = get_registered_install_location()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(default_install_folder);
         Self {
-            install_dir: default_install_folder(),
+            install_dir: remembered_dir,
             create_desktop_shortcut: true,
             create_start_menu_shortcut: true,
             enable_autostart: is_autostart_enabled_in_registry(),
