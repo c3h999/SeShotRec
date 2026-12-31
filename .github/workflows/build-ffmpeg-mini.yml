@@ -148,6 +148,7 @@ jobs:
             --enable-encoder=aac \
             --enable-decoder=bmp \
             --enable-decoder=rawvideo \
+            --enable-decoder=wrapped_avframe \
             --enable-decoder=h264 \
             --enable-decoder=aac \
             --enable-decoder=pcm_s16le \
@@ -195,12 +196,16 @@ jobs:
           $ErrorActionPreference = "Stop"
           $ff = Join-Path $env:RUNNER_TEMP "FFmpeg\ffmpeg.exe"
 
-          Write-Host "=== Required Encoders ==="
+          Write-Host "=== Required Encoders & Devices ==="
           $enc = & $ff -hide_banner -encoders
           foreach ($e in @("libx264", "h264_nvenc", "h264_qsv", "h264_amf", "aac")) {
             if (-not ($enc | Select-String "\b$e\b")) {
               throw "Missing encoder: $e"
             }
+          }
+          $devs = & $ff -hide_banner -devices
+          if (-not ($devs | Select-String "\bgdigrab\b")) {
+            throw "Missing input device: gdigrab"
           }
 
           Write-Host "=== Smoke Test (encode + amix + alimiter + concat) ==="
