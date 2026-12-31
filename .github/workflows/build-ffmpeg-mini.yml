@@ -1,0 +1,300 @@
+name: Build Mini FFmpeg
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ffmpeg-mini:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-binutils
+            make
+            git
+            diffutils
+
+      - name: Build static x264
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 https://code.videolan.org/videolan/x264.git || \
+            git clone --depth 1 https://github.com/mirror/x264.git
+          cd x264
+          ./configure \
+            --prefix=/ucrt64 \
+            --bit-depth=8 \
+            --enable-static \
+            --disable-shared \
+            --disable-cli \
+            --disable-opencl \
+            --disable-avs \
+            --disable-swscale \
+            --disable-lavf \
+            --disable-ffms \
+            --disable-gpac \
+            --disable-lsmash
+          make -j"$(nproc)"
+          make install-lib-static
+
+      - name: Install nv-codec-headers (NVENC)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --branch n12.1.14.0 https://github.com/FFmpeg/nv-codec-headers.git
+          cd nv-codec-headers
+          make install PREFIX=/ucrt64
+
+      - name: Install AMF headers (AMD)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git
+          mkdir -p /ucrt64/include/AMF
+          cp -r AMF/amf/public/include/* /ucrt64/include/AMF/
+
+      - name: Build static libvpl (Intel QSV)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --branch v2.13.0 https://github.com/intel/libvpl.git
+          cmake -S libvpl -B libvpl-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/ucrt64 \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_EXAMPLES=OFF \
+            -DBUILD_TOOLS=OFF \
+            -DINSTALL_DEV=ON
+          cmake --build libvpl-build -j"$(nproc)"
+          cmake --install libvpl-build
+
+      - name: Build minimal static FFmpeg 7.1.1
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git
+          cd FFmpeg
+          ./configure \
+            --target-os=mingw64 \
+            --arch=x86_64 \
+            --pkg-config-flags="--static" \
+            --extra-cflags="-Os -ffunction-sections -fdata-sections" \
+            --extra-ldflags="-static -Wl,--gc-sections -s" \
+            --extra-libs="-lstdc++ -lpthread -lm" \
+            --enable-static \
+            --disable-shared \
+            --disable-debug \
+            --disable-doc \
+            --enable-small \
+            --enable-w32threads \
+            --disable-everything \
+            --disable-network \
+            --disable-programs \
+            --enable-ffmpeg \
+            --disable-schannel \
+            --disable-mediafoundation \
+            --disable-d3d11va \
+            --disable-dxva2 \
+            --disable-vulkan \
+            --disable-iconv \
+            --disable-bzlib \
+            --disable-zlib \
+            --disable-lzma \
+            --disable-sdl2 \
+            --enable-gpl \
+            --enable-libx264 \
+            --enable-nvenc \
+            --enable-amf \
+            --enable-libvpl \
+            --enable-indev=gdigrab \
+            --enable-indev=lavfi \
+            --enable-demuxer=wav \
+            --enable-demuxer=mov \
+            --enable-demuxer=concat \
+            --enable-muxer=mp4 \
+            --enable-muxer=null \
+            --enable-protocol=file \
+            --enable-protocol=pipe \
+            --enable-encoder=libx264 \
+            --enable-encoder=h264_nvenc \
+            --enable-encoder=h264_qsv \
+            --enable-encoder=h264_amf \
+            --enable-encoder=aac \
+            --enable-decoder=bmp \
+            --enable-decoder=rawvideo \
+            --enable-decoder=h264 \
+            --enable-decoder=aac \
+            --enable-decoder=pcm_s16le \
+            --enable-decoder=pcm_s24le \
+            --enable-decoder=pcm_s32le \
+            --enable-decoder=pcm_f32le \
+            --enable-decoder=pcm_f64le \
+            --enable-decoder=pcm_u8 \
+            --enable-parser=h264 \
+            --enable-parser=aac \
+            --enable-bsf=h264_mp4toannexb \
+            --enable-bsf=aac_adtstoasc \
+            --enable-bsf=extract_extradata \
+            --enable-avfilter \
+            --enable-swscale \
+            --enable-swresample \
+            --enable-filter=format \
+            --enable-filter=scale \
+            --enable-filter=fps \
+            --enable-filter=color \
+            --enable-filter=null \
+            --enable-filter=anull \
+            --enable-filter=aresample \
+            --enable-filter=aformat \
+            --enable-filter=amix \
+            --enable-filter=alimiter \
+            --enable-filter=trim \
+            --enable-filter=atrim \
+            --enable-filter=setpts \
+            --enable-filter=asetpts \
+            --enable-filter=channelmap
+          make -j"$(nproc)"
+          strip --strip-all ffmpeg.exe
+          ls -lh ffmpeg.exe
+
+      - name: Verify static linking & recorder smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ff = Join-Path $env:RUNNER_TEMP "FFmpeg\ffmpeg.exe"
+          $objdump = "C:\msys64\ucrt64\bin\objdump.exe"
+          Write-Host "=== DLL Dependencies ==="
+          $dlls = & $objdump -p $ff | Select-String "DLL Name:" | ForEach-Object { $_.Line.Trim() }
+          $dlls | ForEach-Object { Write-Host $_ }
+          $bad = $dlls | Where-Object { $_ -match "libwinpthread|libgcc|libx264|libstdc\+\+|libvpl" }
+          if ($bad) {
+            throw "Found non-system DLL dependencies: $($bad -join ', ')"
+          }
+
+          Write-Host "=== Required Encoders ==="
+          $enc = & $ff -hide_banner -encoders
+          foreach ($e in @("libx264", "h264_nvenc", "h264_qsv", "h264_amf", "aac")) {
+            if (-not ($enc | Select-String "\b$e\b")) {
+              throw "Missing encoder: $e"
+            }
+          }
+
+          Write-Host "=== Smoke Test (encode + amix + alimiter + concat) ==="
+          $work = Join-Path $env:RUNNER_TEMP "ssr_smoke"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          function New-SilentWav($path, $sr, $ch, $bits, $isFloat, $secs) {
+            $blockAlign = [uint16]($ch * ($bits / 8))
+            $byteRate = [uint32]($sr * $blockAlign)
+            $dataSize = [uint32]($sr * $secs * $blockAlign)
+            $fmtTag = if ($isFloat) { [uint16]3 } else { [uint16]1 }
+            $fs = [System.IO.File]::Create($path)
+            $bw = New-Object System.IO.BinaryWriter($fs)
+            $bw.Write([System.Text.Encoding]::ASCII.GetBytes("RIFF"))
+            $bw.Write([uint32](36 + $dataSize))
+            $bw.Write([System.Text.Encoding]::ASCII.GetBytes("WAVEfmt "))
+            $bw.Write([uint32]16)
+            $bw.Write($fmtTag)
+            $bw.Write([uint16]$ch)
+            $bw.Write([uint32]$sr)
+            $bw.Write($byteRate)
+            $bw.Write($blockAlign)
+            $bw.Write([uint16]$bits)
+            $bw.Write([System.Text.Encoding]::ASCII.GetBytes("data"))
+            $bw.Write($dataSize)
+            $bw.Write((New-Object byte[] $dataSize))
+            $bw.Close()
+          }
+
+          $sysWav = Join-Path $work "sys.wav"
+          $micWav = Join-Path $work "mic.wav"
+          New-SilentWav $sysWav 48000 2 32 $true 1
+          New-SilentWav $micWav 44100 1 16 $false 1
+
+          foreach ($i in @(0, 1)) {
+            $segV = Join-Path $work "seg_${i}_v.mp4"
+            $segM = Join-Path $work "seg_${i}_m.mp4"
+            & $ff -y -hide_banner -loglevel error -f lavfi -i "color=c=black:s=128x128:d=0.5:r=30" -vf "format=yuv420p" -c:v libx264 -preset ultrafast -crf 24 -r 30 $segV
+            if ($LASTEXITCODE -ne 0) { throw "Segment $i video encode failed" }
+            & $ff -y -hide_banner -loglevel error -i $segV -i $sysWav -i $micWav `
+              -filter_complex "[1:a]aresample=48000,aformat=channel_layouts=stereo[s];[2:a]aresample=48000,aformat=channel_layouts=stereo[m];[s][m]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" `
+              -map 0:v:0 -map "[aout]" -c:v copy -c:a aac -b:a 192k -shortest $segM
+            if ($LASTEXITCODE -ne 0) { throw "Segment $i audio mux failed" }
+          }
+
+          $concatTxt = Join-Path $work "concat.txt"
+          $s0 = (Join-Path $work "seg_0_m.mp4").Replace("\", "/")
+          $s1 = (Join-Path $work "seg_1_m.mp4").Replace("\", "/")
+          Set-Content -Path $concatTxt -Value "file '$s0'`nfile '$s1'`n" -Encoding Ascii
+          $finalMp4 = Join-Path $work "final.mp4"
+          & $ff -y -hide_banner -loglevel error -f concat -safe 0 -i $concatTxt -c copy -movflags +faststart $finalMp4
+          if ($LASTEXITCODE -ne 0) { throw "Concat failed" }
+
+          $sz = (Get-Item $finalMp4).Length
+          Write-Host "Smoke test final.mp4 size: $sz bytes"
+          if ($sz -lt 1024) { throw "final.mp4 unexpectedly small: $sz bytes" }
+
+      - name: Compress with zstd-19 & compute SHA-256
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/FFmpeg"
+          zstd -19 -f ffmpeg.exe -o ffmpeg-mini-win-x64.zst
+          ls -lh ffmpeg.exe ffmpeg-mini-win-x64.zst
+          sha256sum ffmpeg.exe ffmpeg-mini-win-x64.zst | tee SHA256SUMS.txt
+
+      - name: Publish to ffmpeg-runtime release (prerelease, not latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "FFmpeg"
+          $zst = Join-Path $dir "ffmpeg-mini-win-x64.zst"
+          $sha = Join-Path $dir "SHA256SUMS.txt"
+          $exeSizeMB = [math]::Round((Get-Item (Join-Path $dir "ffmpeg.exe")).Length / 1MB, 2)
+          $zstSizeMB = [math]::Round((Get-Item $zst).Length / 1MB, 2)
+          $notes = @"
+          Minimal static Windows x64 FFmpeg 7.1.1 runtime built automatically by GitHub Actions for SeShotRec.
+
+          - Encoders: ``libx264``, ``h264_nvenc``, ``h264_qsv``, ``h264_amf``, ``aac``
+          - Input: ``gdigrab``, ``lavfi``, ``wav``, ``mov``, ``concat``
+          - Output: ``mp4`` (``+faststart``)
+          - Size: ``ffmpeg.exe`` = **$exeSizeMB MB**, ``ffmpeg-mini-win-x64.zst`` = **$zstSizeMB MB** (zstd -19)
+          - Workflow: ``.github/workflows/build-ffmpeg-mini.yml``
+          "@
+          $notesPath = Join-Path $dir "release-notes.md"
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8NoBOM
+
+          gh release view ffmpeg-runtime 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload ffmpeg-runtime $zst $sha --clobber
+            gh release edit ffmpeg-runtime --prerelease --latest=false --notes-file $notesPath
+          } else {
+            gh release create ffmpeg-runtime $zst $sha `
+              --title "SeShotRec Mini FFmpeg Runtime" `
+              --prerelease `
+              --latest=false `
+              --notes-file $notesPath
+          }
