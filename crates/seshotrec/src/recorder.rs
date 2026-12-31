@@ -2,7 +2,8 @@
 //! native WASAPI audio muxing, and pause/resume segment concatenation.
 
 use crate::wasapi::SegmentAudioRecorder;
-use ssr_core::paths::{local_app_data_dir, utc_now_secs};
+use ssr_core::ffmpeg::find_ffmpeg;
+use ssr_core::paths::utc_now_secs;
 use ssr_core::region::CaptureRegion;
 use ssr_core::settings::{EncoderPreference, VideoQualityPreset};
 use std::fs;
@@ -40,81 +41,7 @@ struct SegmentRecord {
 static CACHED_ENCODER: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 pub fn resolve_ffmpeg_path(configured: &str) -> Option<PathBuf> {
-    let trimmed = configured.trim();
-    if !trimmed.is_empty() {
-        let p = PathBuf::from(trimmed);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for cand in [dir.join("ffmpeg.exe"), dir.join("ffmpeg").join("ffmpeg.exe")] {
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
-        }
-    }
-
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in path_env.split(';') {
-            let d = dir.trim();
-            if d.is_empty() {
-                continue;
-            }
-            let cand = Path::new(d).join("ffmpeg.exe");
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-
-    let local = local_app_data_dir();
-    let winget_link = local.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe");
-    if winget_link.is_file() {
-        return Some(winget_link);
-    }
-
-    let winget_pkgs = local.join("Microsoft").join("WinGet").join("Packages");
-    if let Ok(entries) = fs::read_dir(&winget_pkgs) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                if let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
-                    if name.contains("ffmpeg") {
-                        if let Some(found) = find_file_recursive(&p, "ffmpeg.exe", 4) {
-                            return Some(found);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn find_file_recursive(dir: &Path, target: &str, depth: usize) -> Option<PathBuf> {
-    if depth == 0 {
-        return None;
-    }
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            if let Some(n) = p.file_name() {
-                if n.to_string_lossy().eq_ignore_ascii_case(target) {
-                    return Some(p);
-                }
-            }
-        } else if p.is_dir() {
-            if let Some(found) = find_file_recursive(&p, target, depth - 1) {
-                return Some(found);
-            }
-        }
-    }
-    None
+    find_ffmpeg(configured, None)
 }
 
 pub fn select_best_video_encoder(ffmpeg_path: &Path, pref: EncoderPreference) -> String {
@@ -197,7 +124,10 @@ pub fn cleanup_orphaned_temp_dirs() {
             let p = entry.path();
             if p.is_dir() {
                 if let Some(name) = p.file_name().map(|n| n.to_string_lossy()) {
-                    if name.starts_with(TEMP_PREFIX) && !name.eq_ignore_ascii_case("SeShotRec_Updates") {
+                    if name.starts_with(TEMP_PREFIX)
+                        && !name.eq_ignore_ascii_case("SeShotRec_Updates")
+                        && !name.eq_ignore_ascii_case("SeShotRec_FFmpeg")
+                    {
                         let _ = fs::remove_dir_all(&p);
                     }
                 }
@@ -224,7 +154,7 @@ pub struct VideoRecorder {
 impl VideoRecorder {
     pub fn start(options: RecordingOptions, configured_ffmpeg: &str) -> Result<Self, String> {
         let ffmpeg_path = resolve_ffmpeg_path(configured_ffmpeg).ok_or_else(|| {
-            "FFmpeg не найден. Установите FFmpeg (winget install Gyan.FFmpeg.Essentials) или укажите путь к ffmpeg.exe в настройках.".to_string()
+            "FFmpeg не найден. Установите его в Настройках SeShotRec или укажите путь к ffmpeg.exe.".to_string()
         })?;
 
         let encoder = select_best_video_encoder(&ffmpeg_path, options.encoder);

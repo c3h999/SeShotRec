@@ -10,7 +10,10 @@ mod toast;
 mod tray;
 mod wasapi;
 
-use dialogs::{show_confirm_uninstall_dialog, show_update_available_dialog, UpdateDialogOutcome};
+use dialogs::{
+    show_confirm_uninstall_dialog, show_ffmpeg_install_dialog, show_update_available_dialog,
+    FfmpegDialogOutcome, UpdateDialogOutcome,
+};
 use overlay::{run_selection_overlay, OverlayOutcome};
 use platform::{
     capture_virtual_screen, copy_image_to_clipboard, is_running_as_administrator,
@@ -359,6 +362,12 @@ impl AppController {
     fn start_recording(&mut self, region_px: CaptureRegion, sys_audio: bool, mic_audio: bool) {
         if self.active_recording.is_some() || self.finalizing {
             return;
+        }
+        if ssr_core::ffmpeg::find_ffmpeg(&self.settings.current.ffmpeg_path, None).is_none() {
+            match show_ffmpeg_install_dialog(false) {
+                FfmpegDialogOutcome::Installed(_) => {}
+                FfmpegDialogOutcome::Cancelled => return,
+            }
         }
         let bounds = virtual_screen_bounds();
         let even_region = region_px.to_even_video_region(bounds);

@@ -6,7 +6,8 @@
 //! - Sticky Bottom Footer (`CardBg`) with `Отмена` and Satin Silver `✓ Сохранить`
 
 use crate::dialogs::{
-    show_confirm_uninstall_dialog, show_update_available_dialog, UpdateDialogOutcome,
+    show_confirm_uninstall_dialog, show_ffmpeg_install_dialog, show_update_available_dialog,
+    FfmpegDialogOutcome, UpdateDialogOutcome,
 };
 use crate::platform::{
     is_running_as_administrator, pick_ffmpeg_exe_dialog, primary_work_area,
@@ -69,6 +70,7 @@ enum SettingsDeferred {
     BrowseScreenshots,
     BrowseVideos,
     BrowseFfmpeg,
+    InstallFfmpeg,
     ConfirmUninstall,
     ShowUpdateDialog(ssr_core::updater::ReleaseUpdateInfo),
     Destroy,
@@ -92,6 +94,7 @@ enum HitId {
     ToggleQuickSave,
     ToggleCursor,
     BrowseFfmpeg,
+    InstallFfmpeg,
     ToggleSysAudio,
     ToggleMic,
     Hotkey(usize),
@@ -496,6 +499,7 @@ impl SettingsState {
             HitId::BrowseScreenshots => return SettingsDeferred::BrowseScreenshots,
             HitId::BrowseVideos => return SettingsDeferred::BrowseVideos,
             HitId::BrowseFfmpeg => return SettingsDeferred::BrowseFfmpeg,
+            HitId::InstallFfmpeg => return SettingsDeferred::InstallFfmpeg,
             HitId::ToggleQuickSave => {
                 self.draft.quick_save_on_ctrl_s = !self.draft.quick_save_on_ctrl_s;
                 self.mark_anim();
@@ -644,12 +648,12 @@ impl SettingsState {
             let mut ry = y + 58.0;
             draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, 240.0, 18.0), "Папка для скриншотов", &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
             ry += 24.0;
-            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.screenshots_folder.clone(), Some(IconName::Folder), "Обзор…", HitId::BrowseScreenshots);
+            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.screenshots_folder.clone(), "", Some(IconName::Folder), "Обзор…", HitId::BrowseScreenshots);
             ry += 46.0;
 
             draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, 240.0, 18.0), "Папка для видео", &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
             ry += 24.0;
-            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.videos_folder.clone(), Some(IconName::Folder), "Обзор…", HitId::BrowseVideos);
+            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.videos_folder.clone(), "", Some(IconName::Folder), "Обзор…", HitId::BrowseVideos);
             ry += 48.0;
 
             self.draw_combo_row(&rt, inner_x, ry, inner_w, "Формат скриншота", ComboKind::ImageFormat);
@@ -666,7 +670,8 @@ impl SettingsState {
             y += c1_h + 16.0;
 
             // 2. Видеозапись (MP4 / H.264)
-            let c2_h = 374.0f32;
+            let ff_missing = self.ffmpeg_resolved.is_none();
+            let c2_h = if ff_missing { 418.0f32 } else { 374.0f32 };
             draw_card(&rt, UiRect::new(card_x, y, card_w, c2_h));
             draw_card_header(
                 &rt, &self.ctx, &mut self.icons, inner_x, y + 16.0,
@@ -693,14 +698,43 @@ impl SettingsState {
 
             draw_text(&rt, &self.ctx, UiRect::new(inner_x, ry, inner_w, 18.0), "Путь к FFmpeg (необязательно — определяется автоматически)", &self.ctx.font_13, theme::TEXT_SECONDARY, false, false);
             ry += 24.0;
-            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.ffmpeg_path.clone(), None, "Указать…", HitId::BrowseFfmpeg);
+            self.draw_path_row(&rt, inner_x, ry, inner_w, &self.draft.ffmpeg_path.clone(), "Автоматически (папка программы / PATH)", None, "Указать…", HitId::BrowseFfmpeg);
             ry += 44.0;
 
             let (ff_ok, ff_text) = match &self.ffmpeg_resolved {
                 Some(p) => (true, format!("Найден: {p}")),
-                None => (false, "FFmpeg не найден (установите winget install Gyan.FFmpeg.Essentials)".to_string()),
+                None => (false, "FFmpeg не найден — необходим для записи видео MP4".to_string()),
             };
             draw_status_pill(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, ry, inner_w, 32.0), ff_ok, &ff_text);
+            if ff_missing {
+                ry += 42.0;
+                let btn_w = 176.0f32;
+                draw_text(
+                    &rt,
+                    &self.ctx,
+                    UiRect::new(inner_x, ry, inner_w - btn_w - 12.0, 34.0),
+                    "Скачивается напрямую (~114 МБ, без сторонних утилит)",
+                    &self.ctx.font_12,
+                    theme::TEXT_MUTED,
+                    false,
+                    false,
+                );
+                let inst_r = UiRect::new(inner_x + inner_w - btn_w, ry, btn_w, 34.0);
+                draw_button_smooth(
+                    &rt,
+                    &self.ctx,
+                    &mut self.icons,
+                    inst_r,
+                    Some(IconName::Download),
+                    "Установить FFmpeg",
+                    ButtonStyle::PrimarySatin,
+                    self.smooth.hover_t(HitId::InstallFfmpeg),
+                    self.smooth.press_t(HitId::InstallFfmpeg),
+                    true,
+                    false,
+                );
+                self.scroll_hits.push((HitId::InstallFfmpeg, inst_r));
+            }
             y += c2_h + 16.0;
 
             // 3. Аудио (WASAPI)
@@ -950,12 +984,13 @@ impl SettingsState {
         y: f32,
         w: f32,
         value: &str,
+        placeholder: &str,
         btn_icon: Option<IconName>,
         btn_label: &str,
         hit: HitId,
     ) {
         let btn_w = 112.0f32;
-        draw_text_field(rt, &self.ctx, UiRect::new(x, y, w - btn_w - 8.0, 34.0), value, "Автоматически (PATH / WinGet)", false, false);
+        draw_text_field(rt, &self.ctx, UiRect::new(x, y, w - btn_w - 8.0, 34.0), value, placeholder, false, false);
         let btn_r = UiRect::new(x + w - btn_w, y, btn_w, 34.0);
         draw_button_smooth(rt, &self.ctx, &mut self.icons, btn_r, btn_icon, btn_label, ButtonStyle::Secondary, self.smooth.hover_t(hit), self.smooth.press_t(hit), true, false);
         self.scroll_hits.push((hit, btn_r));
@@ -1277,6 +1312,13 @@ unsafe extern "system" fn settings_wnd_proc(
                     st.draft.ffmpeg_path = path.to_string_lossy().into_owned();
                     st.ffmpeg_resolved = resolve_ffmpeg_path(&st.draft.ffmpeg_path)
                         .map(|p| p.to_string_lossy().into_owned());
+                    st.dirty = true;
+                }
+            }
+            SettingsDeferred::InstallFfmpeg => {
+                if let FfmpegDialogOutcome::Installed(path) = show_ffmpeg_install_dialog(true) {
+                    let st = &mut *ptr;
+                    st.ffmpeg_resolved = Some(path.to_string_lossy().into_owned());
                     st.dirty = true;
                 }
             }

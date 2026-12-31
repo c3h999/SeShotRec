@@ -1,6 +1,8 @@
 //! Studio Graphite modal dialogs matching v1.0.5 (`ConfirmUninstallWindow.xaml` & `UpdateAvailableWindow.xaml`) 1-to-1.
 
 use crate::platform::primary_work_area;
+use ssr_core::ffmpeg::{install_ffmpeg, FfmpegProgress};
+use ssr_core::paths::default_install_folder;
 use ssr_core::settings::to_wide_null;
 use ssr_core::updater::{
     apply_in_place_update, download_installer, download_portable_update, launch_installer,
@@ -20,8 +22,8 @@ use ssr_ui::win32_window::{
     apply_dark_titlebar, dip_to_px, module_handle, px_to_dip, register_window_class,
     run_vsync_modal_loop, window_dpi,
 };
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use windows::core::PCWSTR;
@@ -47,6 +49,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/SeShotRec-logo.png");
 const UNINSTALL_DLG_CLASS: &str = "SeShotRec_ConfirmUninstallDlg";
 const UPDATE_DLG_CLASS: &str = "SeShotRec_UpdateAvailableDlg";
+const FFMPEG_DLG_CLASS: &str = "SeShotRec_InstallFfmpegDlg";
+const WM_FFMPEG_PROGRESS: u32 = 0x8000 + 60;
+const WM_FFMPEG_DONE: u32 = 0x8000 + 61;
 
 // ============================================================
 // 1. Confirm Uninstall Dialog (matches ConfirmUninstallWindow.xaml 1-to-1)
@@ -852,6 +857,523 @@ unsafe extern "system" fn update_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 let _ = SetCapture(hwnd);
             } else {
                 let _ = ReleaseCapture();
+            }
+        }
+        if destroy_win {
+            let _ = DestroyWindow(hwnd);
+        }
+        if let Some(res) = handled {
+            return res;
+        }
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+// ============================================================
+// 3. FFmpeg Direct Installer Dialog (Studio Graphite)
+// ============================================================
+
+pub enum FfmpegDialogOutcome {
+    Installed(PathBuf),
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FfmpegPhase {
+    Prompt,
+    Downloading,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FfHit {
+    Cancel,
+    Action,
+}
+
+struct FfmpegDlgState {
+    ctx: D2dContext,
+    rt: ID2D1HwndRenderTarget,
+    icons: IconCache,
+    dpi: f32,
+    w_dip: f32,
+    h_dip: f32,
+
+    phase: FfmpegPhase,
+    error_message: String,
+    progress_state: Arc<Mutex<FfmpegProgress>>,
+    result_slot: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    cancel_flag: Arc<AtomicBool>,
+    display_pct: f32,
+
+    cancel_rect: UiRect,
+    action_rect: UiRect,
+    hovered: Option<FfHit>,
+    pressed: Option<FfHit>,
+    smooth: SmoothTracker<FfHit>,
+    needs_anim: bool,
+    dirty: bool,
+    closed: bool,
+    outcome: FfmpegDialogOutcome,
+}
+
+pub fn show_ffmpeg_install_dialog(auto_start: bool) -> FfmpegDialogOutcome {
+    let _ = register_window_class(FFMPEG_DLG_CLASS, Some(ffmpeg_wnd_proc));
+    let Ok(ctx) = D2dContext::new() else {
+        return FfmpegDialogOutcome::Cancelled;
+    };
+
+    let w_dip = 468.0f32;
+    let h_dip = 272.0f32;
+    let style = WS_CAPTION | WS_SYSMENU;
+    let ex_style = WS_EX_APPWINDOW;
+
+    let wa = primary_work_area();
+    let title = to_wide_null("Установка FFmpeg — SeShotRec");
+    let cls = to_wide_null(FFMPEG_DLG_CLASS);
+
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            ex_style,
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            style,
+            0,
+            0,
+            488,
+            306,
+            None,
+            None,
+            module_handle(),
+            None,
+        )
+    }) else {
+        return FfmpegDialogOutcome::Cancelled;
+    };
+
+    apply_dark_titlebar(hwnd);
+    let dpi = window_dpi(hwnd);
+    let cw_px = dip_to_px(w_dip, dpi);
+    let ch_px = dip_to_px(h_dip, dpi);
+
+    let mut wr = RECT {
+        left: 0,
+        top: 0,
+        right: cw_px,
+        bottom: ch_px,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(&mut wr, style, false, ex_style, dpi as u32);
+        let win_w = wr.right - wr.left;
+        let win_h = wr.bottom - wr.top;
+        let x = wa.left + (wa.right - wa.left - win_w) / 2;
+        let y = wa.top + (wa.bottom - wa.top - win_h) / 2;
+        let _ = SetWindowPos(hwnd, None, x, y, win_w, win_h, SWP_NOZORDER);
+    }
+
+    let Ok(rt) = ctx.create_hwnd_target(hwnd, cw_px as u32, ch_px as u32, dpi) else {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return FfmpegDialogOutcome::Cancelled;
+    };
+
+    let footer_y = h_dip - 62.0;
+    let action_w = 176.0;
+    let cancel_w = 104.0;
+    let mut state = Box::new(FfmpegDlgState {
+        ctx,
+        rt,
+        icons: IconCache::new(),
+        dpi,
+        w_dip,
+        h_dip,
+        phase: FfmpegPhase::Prompt,
+        error_message: String::new(),
+        progress_state: Arc::new(Mutex::new(FfmpegProgress {
+            percent: 0,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            status: "Подготовка к загрузке FFmpeg…".to_string(),
+        })),
+        result_slot: Arc::new(Mutex::new(None)),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+        display_pct: 0.0,
+        action_rect: UiRect::new(w_dip - 22.0 - action_w, footer_y + 14.0, action_w, 34.0),
+        cancel_rect: UiRect::new(
+            w_dip - 22.0 - action_w - 10.0 - cancel_w,
+            footer_y + 14.0,
+            cancel_w,
+            34.0,
+        ),
+        hovered: None,
+        pressed: None,
+        smooth: SmoothTracker::new(),
+        needs_anim: false,
+        dirty: true,
+        closed: false,
+        outcome: FfmpegDialogOutcome::Cancelled,
+    });
+
+    if auto_start {
+        state.start_download(hwnd);
+    }
+
+    let ptr: *mut FfmpegDlgState = &mut *state;
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = InvalidateRect(hwnd, None, false);
+
+        run_vsync_modal_loop(
+            || (*ptr).closed,
+            || (*ptr).needs_anim || (*ptr).dirty,
+            |dt| {
+                let st = &mut *ptr;
+                let mut active = st.smooth.step(st.hovered, st.pressed, dt);
+                if st.phase == FfmpegPhase::Downloading {
+                    let target = st
+                        .progress_state
+                        .lock()
+                        .map(|g| g.percent as f32)
+                        .unwrap_or(0.0);
+                    let (np, mv) = exp_approach(st.display_pct, target, 12.0, dt, 0.15);
+                    st.display_pct = np;
+                    active |= mv;
+                }
+                st.needs_anim = active;
+                st.render();
+                st.dirty = false;
+            },
+        );
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    }
+
+    state.outcome
+}
+
+impl FfmpegDlgState {
+    fn hit(&self, x: f32, y: f32) -> Option<FfHit> {
+        if self.cancel_rect.contains(x, y) {
+            return Some(FfHit::Cancel);
+        }
+        if self.phase != FfmpegPhase::Downloading && self.action_rect.contains(x, y) {
+            return Some(FfHit::Action);
+        }
+        None
+    }
+
+    fn start_download(&mut self, hwnd: HWND) {
+        if self.phase == FfmpegPhase::Downloading {
+            return;
+        }
+        self.phase = FfmpegPhase::Downloading;
+        self.error_message.clear();
+        self.display_pct = 0.0;
+        self.cancel_flag.store(false, Ordering::Relaxed);
+        if let Ok(mut g) = self.progress_state.lock() {
+            *g = FfmpegProgress {
+                percent: 1,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                status: "Подготовка к загрузке FFmpeg…".to_string(),
+            };
+        }
+
+        let target_base = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(default_install_folder);
+        let cancel = self.cancel_flag.clone();
+        let prog = self.progress_state.clone();
+        let slot = self.result_slot.clone();
+        let hwnd_raw = hwnd.0 as isize;
+
+        thread::spawn(move || {
+            let res = install_ffmpeg(&target_base, &cancel, |p| {
+                if let Ok(mut g) = prog.lock() {
+                    *g = p;
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_FFMPEG_PROGRESS,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(res);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_FFMPEG_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        self.needs_anim = true;
+        self.dirty = true;
+    }
+
+    fn render(&mut self) {
+        let rt: ID2D1RenderTarget = self.rt.clone().into();
+        let footer_y = self.h_dip - 62.0;
+
+        unsafe {
+            rt.BeginDraw();
+            rt.Clear(Some(&theme::CANVAS_BG));
+
+            draw_icon_badge(
+                &rt,
+                &self.ctx,
+                &mut self.icons,
+                UiRect::new(22.0, 20.0, 40.0, 40.0),
+                10.0,
+                if self.phase == FfmpegPhase::Error {
+                    IconName::WarningCircle
+                } else {
+                    IconName::VideoCamera
+                },
+                18.0,
+                theme::RECORD_SUBTLE_BG,
+                theme::RECORD_SUBTLE_BORDER,
+                theme::RECORD_TEXT,
+            );
+            let title = match self.phase {
+                FfmpegPhase::Prompt => "Для записи видео нужен FFmpeg",
+                FfmpegPhase::Downloading => "Установка FFmpeg…",
+                FfmpegPhase::Error => "Не удалось установить FFmpeg",
+            };
+            let subtitle = match self.phase {
+                FfmpegPhase::Prompt => "Компонент видеозаписи не найден на этом ПК",
+                FfmpegPhase::Downloading => "Загружается напрямую в папку программы",
+                FfmpegPhase::Error => "Проверьте подключение к интернету и повторите попытку",
+            };
+            draw_text(
+                &rt,
+                &self.ctx,
+                UiRect::new(76.0, 19.0, self.w_dip - 98.0, 22.0),
+                title,
+                &self.ctx.font_14_semi,
+                theme::TEXT_PRIMARY,
+                false,
+                false,
+            );
+            draw_text(
+                &rt,
+                &self.ctx,
+                UiRect::new(76.0, 41.0, self.w_dip - 98.0, 18.0),
+                subtitle,
+                &self.ctx.font_12,
+                theme::TEXT_MUTED,
+                false,
+                false,
+            );
+
+            match self.phase {
+                FfmpegPhase::Prompt => {
+                    draw_text(
+                        &rt,
+                        &self.ctx,
+                        UiRect::new(22.0, 82.0, self.w_dip - 44.0, 96.0),
+                        "SeShotRec автоматически скачает официальную сборку FFmpeg (~114 МБ) напрямую с сервера и извлечёт только нужный ffmpeg.exe в папку программы.\n\nСторонние менеджеры пакетов и права администратора не требуются.",
+                        &self.ctx.font_13,
+                        theme::TEXT_SECONDARY,
+                        false,
+                        true,
+                    );
+                }
+                FfmpegPhase::Downloading => {
+                    let card = UiRect::new(22.0, 82.0, self.w_dip - 44.0, 96.0);
+                    draw_card(&rt, card);
+                    let (pct, status) = self
+                        .progress_state
+                        .lock()
+                        .map(|g| (g.percent, g.status.clone()))
+                        .unwrap_or((0, String::new()));
+                    draw_text(
+                        &rt,
+                        &self.ctx,
+                        UiRect::new(card.x + 18.0, card.y + 20.0, card.w - 36.0, 22.0),
+                        &format!("{status} ({pct}%)"),
+                        &self.ctx.font_12,
+                        theme::TEXT_SECONDARY,
+                        false,
+                        false,
+                    );
+                    draw_progress_bar(
+                        &rt,
+                        UiRect::new(card.x + 18.0, card.y + 54.0, card.w - 36.0, 8.0),
+                        self.display_pct / 100.0,
+                    );
+                }
+                FfmpegPhase::Error => {
+                    let card = UiRect::new(22.0, 82.0, self.w_dip - 44.0, 100.0);
+                    fill_rounded_rect(&rt, card, 8.0, theme::RECORD_SUBTLE_BG);
+                    stroke_rounded_rect(&rt, card, 8.0, theme::RECORD_SUBTLE_BORDER, 1.0);
+                    draw_text(
+                        &rt,
+                        &self.ctx,
+                        UiRect::new(card.x + 16.0, card.y + 14.0, card.w - 32.0, card.h - 28.0),
+                        &self.error_message,
+                        &self.ctx.font_12,
+                        theme::TEXT_SECONDARY,
+                        false,
+                        true,
+                    );
+                }
+            }
+
+            // Footer (`CardBg`)
+            fill_rounded_rect(&rt, UiRect::new(0.0, footer_y, self.w_dip, 62.0), 0.0, theme::CARD_BG);
+            draw_divider_h(&rt, 0.0, self.w_dip, footer_y + 0.5);
+            draw_button_smooth(
+                &rt,
+                &self.ctx,
+                &mut self.icons,
+                self.cancel_rect,
+                None,
+                "Отмена",
+                ButtonStyle::Secondary,
+                self.smooth.hover_t(FfHit::Cancel),
+                self.smooth.press_t(FfHit::Cancel),
+                true,
+                false,
+            );
+            let (btn_icon, btn_text, btn_enabled) = match self.phase {
+                FfmpegPhase::Prompt => (IconName::Download, "Установить FFmpeg", true),
+                FfmpegPhase::Downloading => (IconName::Download, "Загрузка…", false),
+                FfmpegPhase::Error => (IconName::RefreshDouble, "Повторить", true),
+            };
+            draw_button_smooth(
+                &rt,
+                &self.ctx,
+                &mut self.icons,
+                self.action_rect,
+                Some(btn_icon),
+                btn_text,
+                ButtonStyle::PrimarySatin,
+                self.smooth.hover_t(FfHit::Action),
+                self.smooth.press_t(FfHit::Action),
+                btn_enabled,
+                false,
+            );
+
+            let _ = rt.EndDraw(None, None);
+        }
+    }
+}
+
+unsafe extern "system" fn ffmpeg_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut FfmpegDlgState;
+    if !ptr.is_null() {
+        let mut destroy_win = false;
+        let mut handled: Option<LRESULT> = None;
+
+        {
+            let st = &mut *ptr;
+            match msg {
+                WM_ERASEBKGND => handled = Some(LRESULT(1)),
+                WM_PAINT => {
+                    st.render();
+                    let _ = ValidateRect(hwnd, None);
+                    handled = Some(LRESULT(0));
+                }
+                WM_FFMPEG_PROGRESS => {
+                    st.needs_anim = true;
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_FFMPEG_DONE => {
+                    let res = st.result_slot.lock().ok().and_then(|mut g| g.take());
+                    match res {
+                        Some(Ok(path)) => {
+                            st.outcome = FfmpegDialogOutcome::Installed(path);
+                            destroy_win = true;
+                        }
+                        Some(Err(err)) => {
+                            if st.cancel_flag.load(Ordering::Relaxed) {
+                                st.outcome = FfmpegDialogOutcome::Cancelled;
+                                destroy_win = true;
+                            } else {
+                                st.error_message = err;
+                                st.phase = FfmpegPhase::Error;
+                                st.dirty = true;
+                            }
+                        }
+                        None => {}
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                    st.cancel_flag.store(true, Ordering::Relaxed);
+                    st.outcome = FfmpegDialogOutcome::Cancelled;
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_MOUSEMOVE => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    let h = st.hit(x, y);
+                    if h != st.hovered {
+                        st.hovered = h;
+                        st.needs_anim = true;
+                        st.dirty = true;
+                    }
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONDOWN => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    st.pressed = st.hit(x, y);
+                    st.needs_anim = true;
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_LBUTTONUP => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, st.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, st.dpi);
+                    if let (Some(p), Some(h)) = (st.pressed.take(), st.hit(x, y)) {
+                        if p == h {
+                            match h {
+                                FfHit::Cancel => {
+                                    st.cancel_flag.store(true, Ordering::Relaxed);
+                                    st.outcome = FfmpegDialogOutcome::Cancelled;
+                                    destroy_win = true;
+                                }
+                                FfHit::Action if st.phase != FfmpegPhase::Downloading => {
+                                    st.start_download(hwnd);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    st.needs_anim = true;
+                    st.dirty = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_CLOSE => {
+                    st.cancel_flag.store(true, Ordering::Relaxed);
+                    st.outcome = FfmpegDialogOutcome::Cancelled;
+                    destroy_win = true;
+                    handled = Some(LRESULT(0));
+                }
+                WM_DESTROY => {
+                    st.cancel_flag.store(true, Ordering::Relaxed);
+                    st.closed = true;
+                    handled = Some(LRESULT(0));
+                }
+                _ => {}
             }
         }
         if destroy_win {

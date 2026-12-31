@@ -1,6 +1,5 @@
-use ssr_core::paths::{
-    default_install_folder, desktop_dir, local_app_data_dir, start_menu_programs_dir,
-};
+use ssr_core::ffmpeg::{find_ffmpeg, install_ffmpeg};
+use ssr_core::paths::{default_install_folder, desktop_dir, start_menu_programs_dir};
 use ssr_core::settings::{
     apply_autostart_for_exe, is_autostart_enabled_in_registry, sync_autostart_into_user_settings,
     to_wide_null,
@@ -12,6 +11,7 @@ use std::io::{BufReader, BufWriter};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
@@ -43,14 +43,22 @@ impl Default for InstallOptions {
         let remembered_dir = get_registered_install_location()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(default_install_folder);
+        let has_ffmpeg = find_ffmpeg("", Some(&remembered_dir)).is_some();
         Self {
             install_dir: remembered_dir,
             create_desktop_shortcut: true,
             create_start_menu_shortcut: true,
             enable_autostart: is_autostart_enabled_in_registry(),
-            install_ffmpeg_if_missing: find_installed_ffmpeg().is_none(),
+            install_ffmpeg_if_missing: !has_ffmpeg,
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallOutcome {
+    pub installed_exe: PathBuf,
+    pub ffmpeg_installed_path: Option<PathBuf>,
+    pub ffmpeg_warning: Option<String>,
 }
 
 /// Compresses `src_exe` into `dst_zst` using zstd level 19 (called by build-release-v2.ps1).
@@ -67,66 +75,11 @@ pub fn pack_payload(src_exe: &Path, dst_zst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn find_installed_ffmpeg() -> Option<PathBuf> {
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in path_env.split(';') {
-            let d = dir.trim();
-            if !d.is_empty() {
-                let cand = Path::new(d).join("ffmpeg.exe");
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
-        }
-    }
-
-    let local = local_app_data_dir();
-    let winget_link = local.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe");
-    if winget_link.is_file() {
-        return Some(winget_link);
-    }
-
-    let winget_pkgs = local.join("Microsoft").join("WinGet").join("Packages");
-    if let Ok(entries) = fs::read_dir(&winget_pkgs) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                if let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
-                    if name.contains("ffmpeg") {
-                        if let Some(found) = find_file_recursive(&p, "ffmpeg.exe", 4) {
-                            return Some(found);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn find_file_recursive(dir: &Path, target: &str, depth: usize) -> Option<PathBuf> {
-    if depth == 0 {
-        return None;
-    }
-    for entry in fs::read_dir(dir).ok()?.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            if p.file_name()
-                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(target))
-                .unwrap_or(false)
-            {
-                return Some(p);
-            }
-        } else if p.is_dir() {
-            if let Some(found) = find_file_recursive(&p, target, depth - 1) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-pub fn perform_install<F>(options: &InstallOptions, mut report: F) -> Result<PathBuf, String>
+pub fn perform_install<F>(
+    options: &InstallOptions,
+    cancel: &AtomicBool,
+    mut report: F,
+) -> Result<InstallOutcome, String>
 where
     F: FnMut(u32, &str),
 {
@@ -134,57 +87,64 @@ where
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Не удалось создать папку установки: {e}"))?;
 
-    report(10, "Остановка запущенных копий SeShotRec…");
+    report(5, "Остановка запущенных копий SeShotRec…");
     stop_running_seshotrec();
 
-    report(35, "Распаковка SeShotRec.exe…");
+    report(12, "Распаковка SeShotRec.exe…");
     let installed_exe = target_dir.join("SeShotRec.exe");
     deploy_payload(&installed_exe)?;
 
-    report(62, "Создание ярлыков…");
+    report(18, "Создание ярлыков…");
     if options.create_desktop_shortcut {
         let lnk = desktop_dir().join("SeShotRec.lnk");
-        let _ = create_shortcut(
-            &lnk,
-            &installed_exe,
-            &target_dir,
-            "SeShotRec",
-        );
+        let _ = create_shortcut(&lnk, &installed_exe, &target_dir, "SeShotRec");
     }
     if options.create_start_menu_shortcut {
-        let lnk = start_menu_programs_dir().join("SeShotRec").join("SeShotRec.lnk");
-        let _ = create_shortcut(
-            &lnk,
-            &installed_exe,
-            &target_dir,
-            "SeShotRec",
-        );
+        let lnk = start_menu_programs_dir()
+            .join("SeShotRec")
+            .join("SeShotRec.lnk");
+        let _ = create_shortcut(&lnk, &installed_exe, &target_dir, "SeShotRec");
     }
 
-    report(78, "Регистрация в Windows и синхронизация автозапуска…");
+    report(23, "Регистрация в Windows и синхронизация автозапуска…");
     register_in_windows(&target_dir, &installed_exe, options.enable_autostart)?;
 
-    if options.install_ffmpeg_if_missing && find_installed_ffmpeg().is_none() {
-        report(86, "Установка FFmpeg через winget…");
-        let _ = Command::new("winget")
-            .args([
-                "install",
-                "--id",
-                "Gyan.FFmpeg.Essentials",
-                "--exact",
-                "--silent",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+    let mut ffmpeg_installed_path = find_ffmpeg("", Some(&target_dir));
+    let mut ffmpeg_warning = None;
+
+    if options.install_ffmpeg_if_missing && ffmpeg_installed_path.is_none() {
+        match install_ffmpeg(&target_dir, cancel, |p| {
+            let mapped = 25 + (p.percent * 73) / 100;
+            report(mapped.min(98), &p.status);
+        }) {
+            Ok(ff_path) => {
+                ffmpeg_installed_path = Some(ff_path);
+            }
+            Err(err) => {
+                ffmpeg_warning = Some(err);
+            }
+        }
     }
 
     report(100, "Установка успешно завершена!");
-    Ok(installed_exe)
+    Ok(InstallOutcome {
+        installed_exe,
+        ffmpeg_installed_path,
+        ffmpeg_warning,
+    })
+}
+
+pub fn retry_install_ffmpeg<F>(
+    install_dir: &Path,
+    cancel: &AtomicBool,
+    mut report: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(u32, &str),
+{
+    install_ffmpeg(install_dir, cancel, |p| {
+        report(p.percent.min(100), &p.status);
+    })
 }
 
 fn stop_running_seshotrec() {

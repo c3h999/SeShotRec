@@ -2,6 +2,7 @@
 //! image export, GitHub auto-updater, and safe uninstaller.
 
 pub mod annotations;
+pub mod ffmpeg;
 pub mod hotkeys;
 pub mod image_export;
 pub mod paths;

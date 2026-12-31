@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "seshotrec"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "ssr-core",
  "ssr-ui",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "seshotrec-setup"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "ssr-core",
  "ssr-ui",
@@ -303,8 +303,10 @@ dependencies = [
 
 [[package]]
 name = "ssr-core"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "jpeg-encoder",
  "png",
  "serde",
@@ -315,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "ssr-ui"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "png",
  "ssr-core",

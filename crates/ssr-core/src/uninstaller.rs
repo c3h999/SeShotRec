@@ -153,6 +153,15 @@ pub fn perform_uninstall(remove_user_settings: bool) {
         let _ = fs::remove_dir_all(roaming_app_data_dir().join("SeShotRec"));
     }
 
+    // 6b. Remove fallback managed FFmpeg directory (%LocalAppData%\SeShotRec\ffmpeg)
+    let fallback_ff = crate::ffmpeg::managed_fallback_ffmpeg_dir();
+    if fallback_ff.exists() {
+        let _ = fs::remove_dir_all(&fallback_ff);
+        if let Some(parent) = fallback_ff.parent() {
+            let _ = fs::remove_dir(parent); // succeeds only if empty
+        }
+    }
+
     // 7. Clean safe install directories (delayed self-delete if running from inside)
     let current_exe_dir = std::env::current_exe()
         .ok()
