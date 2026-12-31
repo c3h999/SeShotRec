@@ -6,6 +6,7 @@
 publish/
 artifacts/
 release/
+cache/
 target/
 src/SeShotRec.Setup/Payload/
 crates/seshotrec-setup/payload/

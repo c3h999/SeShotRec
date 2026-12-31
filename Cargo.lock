@@ -313,6 +313,7 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
+ "zstd",
 ]
 
 [[package]]

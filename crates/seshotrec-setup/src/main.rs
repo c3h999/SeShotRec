@@ -9,7 +9,7 @@ mod installer;
 
 use installer::{
     launch_installed_exe, pack_payload, perform_install, retry_install_ffmpeg, InstallOptions,
-    InstallOutcome,
+    InstallOutcome, HAS_EMBEDDED_FFMPEG,
 };
 use ssr_core::ffmpeg::find_ffmpeg;
 use ssr_core::settings::to_wide_null;
@@ -474,14 +474,29 @@ impl SetupState {
 
                     let ff_txt = match &self.ffmpeg_path {
                         Some(p) => format!("Найден: {p}"),
+                        None if HAS_EMBEDDED_FFMPEG => {
+                            "Встроен в установщик (установится мгновенно, без интернета)"
+                                .to_string()
+                        }
                         None => "FFmpeg не найден — можно установить автоматически".to_string(),
                     };
                     draw_status_pill(&rt, &self.ctx, &mut self.icons, UiRect::new(inner_x, y + 58.0, inner_w, 32.0), ff_ok, &ff_txt);
 
                     if !ff_ok {
                         let sy = y + 104.0;
-                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy, inner_w - 58.0, 20.0), "Скачать и установить FFmpeg автоматически", &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
-                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy + 20.0, inner_w - 58.0, 18.0), "Загружается напрямую с официального сервера (требуется только интернет)", &self.ctx.font_12, theme::TEXT_MUTED, false, false);
+                        let (sw_title, sw_sub) = if HAS_EMBEDDED_FFMPEG {
+                            (
+                                "Установить встроенный FFmpeg (рекомендуется)",
+                                "Компактная сборка для записи видео MP4 со звуком (работает офлайн)",
+                            )
+                        } else {
+                            (
+                                "Скачать и установить FFmpeg автоматически",
+                                "Компактная сборка (~2 МБ, загружается напрямую с GitHub)",
+                            )
+                        };
+                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy, inner_w - 58.0, 20.0), sw_title, &self.ctx.font_13_semi, theme::TEXT_PRIMARY, false, false);
+                        draw_text(&rt, &self.ctx, UiRect::new(inner_x, sy + 20.0, inner_w - 58.0, 18.0), sw_sub, &self.ctx.font_12, theme::TEXT_MUTED, false, false);
                         draw_toggle_switch_animated(&rt, UiRect::new(inner_x + inner_w - 44.0, sy + 4.0, 44.0, 30.0), self.switch_anim[3], self.hovered == Some(SetupHit::ToggleFfmpeg));
                         self.hits.push((SetupHit::ToggleFfmpeg, UiRect::new(inner_x, sy, inner_w, 38.0)));
                     }

@@ -11,5 +11,6 @@ png.workspace = true
 jpeg-encoder.workspace = true
 flate2.workspace = true
 crc32fast.workspace = true
+zstd.workspace = true
 windows-core.workspace = true
 windows.workspace = true

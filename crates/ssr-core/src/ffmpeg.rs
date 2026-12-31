@@ -29,10 +29,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TEMP_FFMPEG_DIR_NAME: &str = "SeShotRec_FFmpeg";
 const MIN_ARCHIVE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 400 * 1024 * 1024;
-const MIN_FFMPEG_EXE_BYTES: u64 = 10 * 1024 * 1024;
+const MIN_ZST_BYTES: u64 = 1 * 1024 * 1024;
+const MAX_ZST_BYTES: u64 = 50 * 1024 * 1024;
+const MIN_FFMPEG_EXE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_API_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 6;
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
+pub const MINI_FFMPEG_ZST_URL: &str =
+    "https://github.com/c3h999/SeShotRec/releases/download/ffmpeg-runtime/ffmpeg-mini-win-x64.zst";
 const GYAN_PRIMARY_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
 const GYAN_GITHUB_API_URL: &str =
@@ -276,9 +281,102 @@ fn temp_ffmpeg_dir() -> PathBuf {
     std::env::temp_dir().join(TEMP_FFMPEG_DIR_NAME)
 }
 
-/// Downloads an official Windows FFmpeg build directly over HTTPS (WinHTTP) with mirror fallback,
-/// extracts ONLY `ffmpeg.exe` in pure Rust, verifies it with `ffmpeg.exe -version`, and moves it
-/// into `<preferred_base_dir>\ffmpeg\ffmpeg.exe` (falling back to `%LocalAppData%\SeShotRec\ffmpeg`).
+/// Decompresses an embedded zstd-compressed `ffmpeg.exe` directly into
+/// `<preferred_base_dir>\ffmpeg\ffmpeg.exe` (falling back to `%LocalAppData%\SeShotRec\ffmpeg`),
+/// with zero network access required.
+pub fn install_embedded_ffmpeg_zst<F>(
+    zst_bytes: &[u8],
+    preferred_base_dir: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(FfmpegProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Установка отменена.".to_string());
+    }
+    if zst_bytes.len() < 4 || zst_bytes[..4] != ZSTD_MAGIC {
+        return Err("Встроенный архив FFmpeg повреждён (неверный заголовок zstd).".to_string());
+    }
+
+    on_progress(FfmpegProgress::stage(10, "Распаковка встроенного FFmpeg…"));
+    let target_dir = resolve_writable_ffmpeg_dir(preferred_base_dir)?;
+    let final_exe = target_dir.join("ffmpeg.exe");
+    let dest_part = target_dir.join("ffmpeg.exe.part");
+    let _part_guard = TempFileGuard {
+        path: dest_part.clone(),
+    };
+
+    let decoder = zstd::Decoder::new(std::io::Cursor::new(zst_bytes))
+        .map_err(|e| format!("Ошибка инициализации zstd для FFmpeg: {e}"))?;
+    copy_zst_stream_to_file(decoder, &dest_part, cancel)?;
+
+    on_progress(FfmpegProgress::stage(80, "Проверка FFmpeg…"));
+    verify_ffmpeg_executable(&dest_part)?;
+
+    if final_exe.exists() {
+        let _ = fs::remove_file(&final_exe);
+    }
+    fs::rename(&dest_part, &final_exe)
+        .map_err(|e| format!("Не удалось сохранить ffmpeg.exe: {e}"))?;
+
+    on_progress(FfmpegProgress::stage(100, "FFmpeg установлен"));
+    Ok(final_exe)
+}
+
+/// Validates zstd magic bytes and streams a `.zst` file to `dest_part`.
+pub fn decompress_zst_file_to_part(
+    zst_path: &Path,
+    dest_part: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mut f = File::open(zst_path).map_err(|e| format!("Ошибка открытия архива FFmpeg: {e}"))?;
+    let mut magic = [0u8; 4];
+    if f.read(&mut magic).unwrap_or(0) < 4 || magic != ZSTD_MAGIC {
+        return Err("Скачанный файл не является корректным архивом zstd.".to_string());
+    }
+    f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let decoder = zstd::Decoder::new(f)
+        .map_err(|e| format!("Ошибка инициализации zstd для FFmpeg: {e}"))?;
+    copy_zst_stream_to_file(decoder, dest_part, cancel)
+}
+
+fn copy_zst_stream_to_file<R: Read>(
+    mut reader: R,
+    dest_part: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mut out = BufWriter::new(
+        File::create(dest_part)
+            .map_err(|e| format!("Не удалось создать {}: {e}", dest_part.display()))?,
+    );
+    let mut buf = [0u8; 65536];
+    let mut written = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Загрузка отменена.".to_string());
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Ошибка распаковки ffmpeg.exe: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written += n as u64;
+        if written > MAX_ARCHIVE_BYTES {
+            return Err("Распакованный ffmpeg.exe превышает допустимый предел.".to_string());
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("Ошибка записи ffmpeg.exe: {e}"))?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Downloads compact mini-FFmpeg (`ffmpeg-mini-win-x64.zst`, ~3–4 MB) from GitHub Releases first,
+/// falling back to official Windows ZIP builds (`gyan.dev` -> `GyanD/codexffmpeg` -> `FFmpeg-Builds`).
+/// Verifies with `ffmpeg.exe -version` and moves into `<preferred_base_dir>\ffmpeg\ffmpeg.exe`.
 pub fn install_ffmpeg<F>(
     preferred_base_dir: &Path,
     cancel: &AtomicBool,
@@ -302,25 +400,33 @@ where
     let tmp_dir = temp_ffmpeg_dir();
     fs::create_dir_all(&tmp_dir)
         .map_err(|e| format!("Не удалось создать временную папку: {e}"))?;
-    let zip_part = tmp_dir.join("download.zip.part");
-    let _zip_guard = TempFileGuard {
-        path: zip_part.clone(),
+    let dl_part = tmp_dir.join("download.part");
+    let _dl_guard = TempFileGuard {
+        path: dl_part.clone(),
     };
 
-    download_from_mirrors(&zip_part, cancel, &mut on_progress)?;
+    let format = download_from_mirrors(&dl_part, cancel, &mut on_progress)?;
 
     if cancel.load(Ordering::Relaxed) {
         return Err("Загрузка отменена.".to_string());
     }
 
     on_progress(FfmpegProgress::stage(85, "Распаковка ffmpeg.exe…"));
-    extract_ffmpeg_from_zip(&zip_part, &dest_part, cancel, &mut |frac| {
-        let pct = 85 + (frac.clamp(0.0, 1.0) * 10.0).round() as u32;
-        on_progress(FfmpegProgress::stage(pct.min(95), "Распаковка ffmpeg.exe…"));
-    })?;
+    match format {
+        DownloadedFormat::Zst => {
+            decompress_zst_file_to_part(&dl_part, &dest_part, cancel)?;
+            on_progress(FfmpegProgress::stage(95, "Распаковка ffmpeg.exe…"));
+        }
+        DownloadedFormat::Zip => {
+            extract_ffmpeg_from_zip(&dl_part, &dest_part, cancel, &mut |frac| {
+                let pct = 85 + (frac.clamp(0.0, 1.0) * 10.0).round() as u32;
+                on_progress(FfmpegProgress::stage(pct.min(95), "Распаковка ffmpeg.exe…"));
+            })?;
+        }
+    }
 
     // Remove downloaded archive immediately after extraction to free disk space.
-    let _ = fs::remove_file(&zip_part);
+    let _ = fs::remove_file(&dl_part);
 
     if cancel.load(Ordering::Relaxed) {
         return Err("Загрузка отменена.".to_string());
@@ -339,28 +445,39 @@ where
     Ok(final_exe)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadedFormat {
+    Zst,
+    Zip,
+}
+
 enum MirrorSource {
-    Direct { label: &'static str, url: &'static str },
+    DirectZst { label: &'static str, url: &'static str },
+    DirectZip { label: &'static str, url: &'static str },
     GyanGitHubApi { label: &'static str },
 }
 
 fn download_from_mirrors<F>(
-    dest_zip: &Path,
+    dest_file: &Path,
     cancel: &AtomicBool,
     on_progress: &mut F,
-) -> Result<(), String>
+) -> Result<DownloadedFormat, String>
 where
     F: FnMut(FfmpegProgress),
 {
     let mirrors = [
-        MirrorSource::Direct {
+        MirrorSource::DirectZst {
+            label: "GitHub (SeShotRec mini)",
+            url: MINI_FFMPEG_ZST_URL,
+        },
+        MirrorSource::DirectZip {
             label: "gyan.dev",
             url: GYAN_PRIMARY_URL,
         },
         MirrorSource::GyanGitHubApi {
             label: "GitHub (GyanD)",
         },
-        MirrorSource::Direct {
+        MirrorSource::DirectZip {
             label: "GitHub (FFmpeg-Builds)",
             url: BTBN_FALLBACK_URL,
         },
@@ -370,8 +487,9 @@ where
 
     for (idx, mirror) in mirrors.iter().enumerate() {
         let label = match mirror {
-            MirrorSource::Direct { label, .. } => *label,
-            MirrorSource::GyanGitHubApi { label } => *label,
+            MirrorSource::DirectZst { label, .. }
+            | MirrorSource::DirectZip { label, .. }
+            | MirrorSource::GyanGitHubApi { label } => *label,
         };
 
         for attempt in 1..=2 {
@@ -391,26 +509,25 @@ where
                 ));
             }
 
-            let resolved_url = match mirror {
-                MirrorSource::Direct { url, .. } => Ok((*url).to_string()),
-                MirrorSource::GyanGitHubApi { .. } => fetch_gyan_github_zip_url(),
-            };
-
-            let url = match resolved_url {
-                Ok(u) => u,
-                Err(e) => {
-                    last_err = format!("{label}: {e}");
-                    if attempt == 1 && !sleep_cancellable(cancel, Duration::from_secs(1)) {
-                        return Err("Загрузка отменена.".to_string());
+            let (url, fmt) = match mirror {
+                MirrorSource::DirectZst { url, .. } => ((*url).to_string(), DownloadedFormat::Zst),
+                MirrorSource::DirectZip { url, .. } => ((*url).to_string(), DownloadedFormat::Zip),
+                MirrorSource::GyanGitHubApi { .. } => match fetch_gyan_github_zip_url() {
+                    Ok(u) => (u, DownloadedFormat::Zip),
+                    Err(e) => {
+                        last_err = format!("{label}: {e}");
+                        if attempt == 1 && !sleep_cancellable(cancel, Duration::from_secs(1)) {
+                            return Err("Загрузка отменена.".to_string());
+                        }
+                        continue;
                     }
-                    continue;
-                }
+                },
             };
 
-            match winhttp_download_zip(&url, dest_zip, cancel, on_progress) {
-                Ok(()) => return Ok(()),
+            match winhttp_download_binary(&url, dest_file, fmt, cancel, on_progress) {
+                Ok(()) => return Ok(fmt),
                 Err(e) => {
-                    let _ = fs::remove_file(dest_zip);
+                    let _ = fs::remove_file(dest_file);
                     if cancel.load(Ordering::Relaxed) {
                         return Err("Загрузка отменена.".to_string());
                     }
@@ -1035,15 +1152,31 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), Stri
     Ok((status, body))
 }
 
-fn winhttp_download_zip<F>(
+fn winhttp_download_binary<F>(
     url: &str,
     dest_path: &Path,
+    format: DownloadedFormat,
     cancel: &AtomicBool,
     on_progress: &mut F,
 ) -> Result<(), String>
 where
     F: FnMut(FfmpegProgress),
 {
+    let (min_bytes, max_bytes, expected_magic, bad_magic_err) = match format {
+        DownloadedFormat::Zst => (
+            MIN_ZST_BYTES,
+            MAX_ZST_BYTES,
+            ZSTD_MAGIC,
+            "Сервер вернул не архив zstd.",
+        ),
+        DownloadedFormat::Zip => (
+            MIN_ARCHIVE_BYTES,
+            MAX_ARCHIVE_BYTES,
+            *b"PK\x03\x04",
+            "Сервер вернул не ZIP-архив.",
+        ),
+    };
+
     let session = open_session()?;
     let (_conn, req, status, content_len) =
         open_trusted_request(session.0, url, "Accept: */*\r\n")?;
@@ -1051,7 +1184,7 @@ where
         return Err(format!("Сервер вернул код HTTP {status}."));
     }
 
-    if content_len > MAX_ARCHIVE_BYTES {
+    if content_len > max_bytes {
         return Err("Размер архива FFmpeg превышает допустимый предел.".to_string());
     }
 
@@ -1092,21 +1225,21 @@ where
             header_buf[header_len..header_len + need].copy_from_slice(&chunk[..need]);
             header_len += need;
             if header_len == 4 {
-                if header_buf != *b"PK\x03\x04" {
-                    return Err("Сервер вернул не ZIP-архив.".to_string());
+                if header_buf != expected_magic {
+                    return Err(bad_magic_err.to_string());
                 }
                 header_checked = true;
             }
         }
 
         downloaded += read as u64;
-        if downloaded > MAX_ARCHIVE_BYTES {
+        if downloaded > max_bytes {
             return Err("Размер архива FFmpeg превышает допустимый предел.".to_string());
         }
         file.write_all(chunk).map_err(|e| e.to_string())?;
 
-        if last_report.elapsed() >= Duration::from_millis(100)
-            || downloaded.saturating_sub(last_reported_bytes) >= 256 * 1024
+        if last_report.elapsed() >= Duration::from_millis(80)
+            || downloaded.saturating_sub(last_reported_bytes) >= 128 * 1024
         {
             let total_opt = if content_len > 0 {
                 Some(content_len)
@@ -1139,7 +1272,7 @@ where
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
 
-    if downloaded < MIN_ARCHIVE_BYTES {
+    if downloaded < min_bytes {
         return Err("Архив FFmpeg загружен не полностью.".to_string());
     }
     if content_len > 0 && downloaded != content_len {
@@ -1337,24 +1470,42 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Downloads real FFmpeg (~114 MB) from gyan.dev"]
-    fn live_download_and_extract_ffmpeg_from_gyan() {
+    fn decompress_zst_roundtrip_and_rejects_corrupt_magic() {
+        let tmp = std::env::temp_dir().join(format!("ssr_zst_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let payload = b"MZ-mini-ffmpeg-zstd-payload-0123456789".repeat(256);
+        let compressed = zstd::encode_all(std::io::Cursor::new(&payload), 3).unwrap();
+        let zst_path = tmp.join("ok.zst");
+        let out_path = tmp.join("out.exe");
+        fs::write(&zst_path, &compressed).unwrap();
+
+        decompress_zst_file_to_part(&zst_path, &out_path, &cancel).unwrap();
+        assert_eq!(fs::read(&out_path).unwrap(), payload);
+
+        let bad_path = tmp.join("bad.zst");
+        let bad_out = tmp.join("bad.exe");
+        fs::write(&bad_path, b"not-a-zstd-file").unwrap();
+        assert!(decompress_zst_file_to_part(&bad_path, &bad_out, &cancel).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore = "Downloads mini FFmpeg (~3-4 MB) from GitHub ffmpeg-runtime release"]
+    fn live_download_and_extract_ffmpeg() {
         let tmp = std::env::temp_dir().join(format!("ssr_live_ffmpeg_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let cancel = AtomicBool::new(false);
-        let mut last_pct = 0;
         let exe = install_ffmpeg(&tmp, &cancel, |p| {
-            if p.percent >= last_pct + 10 || p.percent >= 85 {
-                println!("{}% - {}", p.percent, p.status);
-                last_pct = p.percent;
-            }
+            println!("{}% - {}", p.percent, p.status);
         })
         .expect("live install_ffmpeg failed");
         assert!(exe.is_file());
-        assert!(!tmp.join("ffmpeg").join("ffprobe.exe").exists());
-        assert!(!tmp.join("ffmpeg").join("ffplay.exe").exists());
-        assert!(!temp_ffmpeg_dir().join("download.zip.part").exists());
+        assert!(!temp_ffmpeg_dir().join("download.part").exists());
         let status = Command::new(&exe)
             .arg("-version")
             .stdout(Stdio::null())

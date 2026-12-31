@@ -1,4 +1,6 @@
-use ssr_core::ffmpeg::{find_ffmpeg, install_ffmpeg};
+#[cfg(not(has_embedded_ffmpeg))]
+use ssr_core::ffmpeg::install_ffmpeg;
+use ssr_core::ffmpeg::find_ffmpeg;
 use ssr_core::paths::{default_install_folder, desktop_dir, start_menu_programs_dir};
 use ssr_core::settings::{
     apply_autostart_for_exe, is_autostart_enabled_in_registry, sync_autostart_into_user_settings,
@@ -28,6 +30,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(has_embedded_payload)]
 const EMBEDDED_PAYLOAD_ZST: &[u8] = include_bytes!("../payload/SeShotRec.exe.zst");
+
+#[cfg(has_embedded_ffmpeg)]
+const EMBEDDED_FFMPEG_ZST: &[u8] = include_bytes!("../payload/ffmpeg.exe.zst");
+
+pub const HAS_EMBEDDED_FFMPEG: bool = cfg!(has_embedded_ffmpeg);
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
@@ -113,7 +120,7 @@ where
     let mut ffmpeg_warning = None;
 
     if options.install_ffmpeg_if_missing && ffmpeg_installed_path.is_none() {
-        match install_ffmpeg(&target_dir, cancel, |p| {
+        match install_ffmpeg_for_setup(&target_dir, cancel, |p| {
             let mapped = 25 + (p.percent * 73) / 100;
             report(mapped.min(98), &p.status);
         }) {
@@ -142,9 +149,33 @@ pub fn retry_install_ffmpeg<F>(
 where
     F: FnMut(u32, &str),
 {
-    install_ffmpeg(install_dir, cancel, |p| {
+    install_ffmpeg_for_setup(install_dir, cancel, |p| {
         report(p.percent.min(100), &p.status);
     })
+}
+
+fn install_ffmpeg_for_setup<F>(
+    target_dir: &Path,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(ssr_core::ffmpeg::FfmpegProgress),
+{
+    #[cfg(has_embedded_ffmpeg)]
+    {
+        ssr_core::ffmpeg::install_embedded_ffmpeg_zst(
+            EMBEDDED_FFMPEG_ZST,
+            target_dir,
+            cancel,
+            on_progress,
+        )
+    }
+
+    #[cfg(not(has_embedded_ffmpeg))]
+    {
+        install_ffmpeg(target_dir, cancel, on_progress)
+    }
 }
 
 fn stop_running_seshotrec() {

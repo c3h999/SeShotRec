@@ -713,7 +713,7 @@ impl SettingsState {
                     &rt,
                     &self.ctx,
                     UiRect::new(inner_x, ry, inner_w - btn_w - 12.0, 34.0),
-                    "Скачивается напрямую (~114 МБ, без сторонних утилит)",
+                    "Компактная сборка (~2 МБ, скачивается за пару секунд)",
                     &self.ctx.font_12,
                     theme::TEXT_MUTED,
                     false,
