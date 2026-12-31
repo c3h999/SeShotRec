@@ -98,6 +98,8 @@ jobs:
           cd "$RUNNER_TEMP"
           git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git
           cd FFmpeg
+          # Upstream FFmpeg 7.1.1 Makefile omits aom_film_grain.o from H264_SEI under --disable-everything
+          sed -i 's/h264_sei\.o h2645_sei\.o/h264_sei.o h2645_sei.o aom_film_grain.o/' libavcodec/Makefile
           ./configure \
             --target-os=mingw64 \
             --arch=x86_64 \
@@ -180,20 +182,18 @@ jobs:
           make -j"$(nproc)"
           strip --strip-all ffmpeg.exe
           ls -lh ffmpeg.exe
+          echo "=== DLL Dependencies ==="
+          objdump -p ffmpeg.exe | grep "DLL Name:"
+          if objdump -p ffmpeg.exe | grep -Ei "libwinpthread|libgcc|libx264|libstdc\+\+|libvpl"; then
+            echo "ERROR: Found non-system DLL dependency!"
+            exit 1
+          fi
 
       - name: Verify static linking & recorder smoke test
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $ff = Join-Path $env:RUNNER_TEMP "FFmpeg\ffmpeg.exe"
-          $objdump = "C:\msys64\ucrt64\bin\objdump.exe"
-          Write-Host "=== DLL Dependencies ==="
-          $dlls = & $objdump -p $ff | Select-String "DLL Name:" | ForEach-Object { $_.Line.Trim() }
-          $dlls | ForEach-Object { Write-Host $_ }
-          $bad = $dlls | Where-Object { $_ -match "libwinpthread|libgcc|libx264|libstdc\+\+|libvpl" }
-          if ($bad) {
-            throw "Found non-system DLL dependencies: $($bad -join ', ')"
-          }
 
           Write-Host "=== Required Encoders ==="
           $enc = & $ff -hide_banner -encoders
@@ -289,8 +289,11 @@ jobs:
           $notesPath = Join-Path $dir "release-notes.md"
           Set-Content -Path $notesPath -Value $notes -Encoding utf8NoBOM
 
+          $ErrorActionPreference = "Continue"
           gh release view ffmpeg-runtime 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
             gh release upload ffmpeg-runtime $zst $sha --clobber
             gh release edit ffmpeg-runtime --prerelease --latest=false --notes-file $notesPath
           } else {
